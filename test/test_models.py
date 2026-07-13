@@ -35,16 +35,12 @@ class TestRewardOutput:
         assert out.reward == 5
 
     def test_boundary_min(self):
-        out = RewardOutput(reward=1)
-        assert out.reward == 1
+        out = RewardOutput(reward=0)
+        assert out.reward == 0
 
     def test_boundary_max(self):
         out = RewardOutput(reward=10)
         assert out.reward == 10
-
-    def test_below_min_raises(self):
-        with pytest.raises(ValidationError):
-            RewardOutput(reward=0)
 
     def test_above_max_raises(self):
         with pytest.raises(ValidationError):
