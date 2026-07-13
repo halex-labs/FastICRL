@@ -1,3 +1,4 @@
+from fasticrl.icrl_learner import ICRLLearnerMode
 import os
 import pytest
 from unittest.mock import patch
@@ -472,16 +473,16 @@ class TestSystemContext:
 
 class TestTrainEvalMode:
     def test_default_mode_is_train(self, learner):
-        assert learner.mode == "train"
+        assert learner.mode == ICRLLearnerMode.TRAIN
 
     def test_eval_switches_mode(self, learner):
         learner.eval()
-        assert learner.mode == "eval"
+        assert learner.mode == ICRLLearnerMode.EVAL
 
     def test_train_switches_back(self, learner):
         learner.eval()
         learner.train()
-        assert learner.mode == "train"
+        assert learner.mode == ICRLLearnerMode.TRAIN
 
     def test_train_and_eval_return_self(self, learner):
         assert learner.eval() is learner
@@ -489,7 +490,7 @@ class TestTrainEvalMode:
 
     def test_mode_property_is_read_only(self, learner):
         with pytest.raises(AttributeError):
-            learner.mode = "eval"
+            learner.mode = ICRLLearnerMode.EVAL
 
     def test_run_raises_in_train_mode(self, learner):
         with pytest.raises(RuntimeError, match=r"eval"):

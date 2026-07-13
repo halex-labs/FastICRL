@@ -1,3 +1,4 @@
+from enum import Enum
 from fasticrl.strategist.models.strategy_output import StrategyOutput
 
 import math
@@ -16,6 +17,10 @@ from fasticrl.models.attempt import Attempt
 from fasticrl.reward.core import RewardAgent
 from fasticrl.reward.models.reward_output import RewardOutput
 from fasticrl.strategist.core import StrategistAgent
+
+class ICRLLearnerMode(Enum):
+    TRAIN = "train"
+    EVAL = "eval"
 
 
 class ICRLLearner:
@@ -55,18 +60,18 @@ class ICRLLearner:
         )
 
         self.episode = len(self.buffer)
-        self._mode = "train"
+        self._mode = ICRLLearnerMode.TRAIN
 
     @property
     def mode(self) -> str:
         return self._mode
 
     def train(self) -> "ICRLLearner":
-        self._mode = "train"
+        self._mode = ICRLLearnerMode.TRAIN
         return self
 
     def eval(self) -> "ICRLLearner":
-        self._mode = "eval"
+        self._mode = ICRLLearnerMode.EVAL
         return self
 
     def auto_learn(
@@ -76,7 +81,7 @@ class ICRLLearner:
         cli_mode: bool = False,
         strategy_update_interval: int = None,
     ):
-        if self._mode == "eval":
+        if self._mode == ICRLLearnerMode.EVAL:
             raise RuntimeError(
                 "auto_learn() is not available in eval mode — switch back with .train()"
             )
@@ -116,7 +121,7 @@ class ICRLLearner:
                 self.update_strategy()
 
     def run(self, task: str) -> str:
-        if self._mode != "eval":
+        if self._mode != ICRLLearnerMode.EVAL:
             raise RuntimeError(
                 "run() is only available in eval mode — call .eval() first"
             )
@@ -159,7 +164,7 @@ class ICRLLearner:
         return self._generate_attempt_for_task(self._present_learning_task)
 
     def update_strategy(self):
-        if self._mode == "eval":
+        if self._mode == ICRLLearnerMode.EVAL:
             raise RuntimeError(
                 "update_strategy() is not available in eval mode — switch back with .train()"
             )
