@@ -33,7 +33,6 @@ class ICRLLearner:
         tasks: list[str] = None,
         buffer: list[Attempt] = None,
         strategy: str = "",
-        system_context: str = "",
     ):
         if task_description is sentinel._sentinel:
             raise ValueError("task_description must be provided")
@@ -44,12 +43,9 @@ class ICRLLearner:
         self.task_description = task_description
         self.tasks = tasks if tasks is not None else []
         self.strategy = strategy
-        self.system_context = system_context
 
         self.learner_model = learner_model
-        self.learner_agent = LearnerAgent(
-            model=learner_model, system_context=system_context
-        )
+        self.learner_agent = LearnerAgent(model=learner_model)
         self.reward_agent = (
             RewardAgent(model=reward_model) if reward_model is not None else None
         )
@@ -63,7 +59,7 @@ class ICRLLearner:
         self._mode = ICRLLearnerMode.TRAIN
 
     @property
-    def mode(self) -> str:
+    def mode(self) -> ICRLLearnerMode:
         return self._mode
 
     def train(self) -> "ICRLLearner":
@@ -189,7 +185,6 @@ class ICRLLearner:
             task_description=self.task_description,
             strategy=self.strategy,
             buffer=[dict(b.model_dump(mode="json")) for b in self.buffer],
-            system_context=self.system_context,
         )
 
     def eval_system_message(self) -> str:
@@ -227,7 +222,6 @@ class ICRLLearner:
                 task_description=agent_state.task_description,
                 buffer=agent_state.buffer,
                 strategy=agent_state.strategy,
-                system_context=agent_state.system_context,
                 learner_model=learner_model,
                 reward_model=reward_model,
                 strategy_model=strategy_model,

@@ -137,19 +137,6 @@ class TestAgentSaveState:
         assert restored.strategy == original.strategy
         assert len(restored.buffer) == len(original.buffer)
 
-    def test_system_context_defaults_to_empty(self):
-        state = AgentSaveState(task_description="desc")
-        assert state.system_context == ""
-
-    def test_v1_0_0_payload_without_system_context_loads(self):
-        state = AgentSaveState.model_validate({"task_description": "desc"})
-        assert state.system_context == ""
-
-    def test_system_context_roundtrip(self):
-        original = AgentSaveState(task_description="desc", system_context="persona")
-        restored = AgentSaveState.model_validate(original.model_dump(mode="json"))
-        assert restored.system_context == "persona"
-
 
 class TestAgentSaveStateAttemptsAsXml:
     def test_empty_buffer_returns_empty_string(self):
@@ -172,9 +159,9 @@ class TestAgentSaveStateEvalSystemMessage:
         assert isinstance(message, str)
         assert len(message) > 0
 
-    def test_contains_system_context(self):
-        state = AgentSaveState(task_description="desc", system_context="unique_persona_xyz")
-        assert "unique_persona_xyz" in state.eval_system_message()
+    def test_starts_with_task_description(self):
+        state = AgentSaveState(task_description="unique_domain_xyz")
+        assert state.eval_system_message().startswith("unique_domain_xyz")
 
     def test_contains_eval_framing(self):
         state = AgentSaveState(task_description="desc")
@@ -202,7 +189,6 @@ class TestAgentSaveStateEvalSystemMessage:
         state = AgentSaveState(
             task_description="desc",
             strategy="be brief",
-            system_context="persona",
             buffer=sample_attempts,
         )
         assert "EXPLORE" not in state.eval_system_message()

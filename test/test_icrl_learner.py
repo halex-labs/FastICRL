@@ -11,7 +11,7 @@ from fasticrl.models.attempt import Attempt
 # Helpers
 # ---------------------------------------------------------------------------
 
-def make_learner(mock_model, tasks=None, buffer=None, strategy="", task_description="Solve arithmetic", system_context=""):
+def make_learner(mock_model, tasks=None, buffer=None, strategy="", task_description="Solve arithmetic"):
     """Construct an ICRLLearner with all three sub-agents mocked out."""
     tasks = tasks if tasks is not None else ["1+1", "2+2", "3+3"]
     with patch("fasticrl.icrl_learner.LearnerAgent"), \
@@ -25,7 +25,6 @@ def make_learner(mock_model, tasks=None, buffer=None, strategy="", task_descript
             tasks=tasks,
             buffer=buffer or [],
             strategy=strategy,
-            system_context=system_context,
         )
 
 
@@ -401,73 +400,6 @@ class TestYamlPersistence:
 
 
 # ---------------------------------------------------------------------------
-# system_context
-# ---------------------------------------------------------------------------
-
-class TestSystemContext:
-    def test_default_is_empty(self, learner):
-        assert learner.system_context == ""
-
-    def test_stored_on_learner(self, mock_model):
-        l = make_learner(mock_model, system_context="unique_context_123")
-        assert l.system_context == "unique_context_123"
-
-    def test_passed_to_learner_agent(self, mock_model):
-        with patch("fasticrl.icrl_learner.LearnerAgent") as mock_learner_cls, \
-             patch("fasticrl.icrl_learner.RewardAgent"), \
-             patch("fasticrl.icrl_learner.StrategistAgent"):
-            ICRLLearner(
-                learner_model=mock_model,
-                reward_model=mock_model,
-                strategy_model=mock_model,
-                task_description="desc",
-                system_context="unique_context_456",
-            )
-        call_kwargs = mock_learner_cls.call_args
-        assert call_kwargs.kwargs["system_context"] == "unique_context_456"
-
-    def test_included_in_save_state(self, mock_model):
-        l = make_learner(mock_model, system_context="persona text")
-        assert l.agent_save_state.system_context == "persona text"
-
-    def test_roundtrip_system_context(self, mock_model, tmp_path):
-        l = make_learner(mock_model, system_context="unique_context_789")
-        path = str(tmp_path / "state")
-        l.to_yaml(path)
-
-        with patch("fasticrl.icrl_learner.LearnerAgent"), \
-             patch("fasticrl.icrl_learner.RewardAgent"), \
-             patch("fasticrl.icrl_learner.StrategistAgent"):
-            loaded = ICRLLearner.from_yaml(
-                path + ".yaml",
-                learner_model=mock_model,
-                reward_model=mock_model,
-                strategy_model=mock_model,
-            )
-        assert loaded.system_context == "unique_context_789"
-
-    def test_v1_0_0_yaml_without_key_loads_as_empty(self, mock_model, tmp_path):
-        import yaml as yaml_lib
-        path = tmp_path / "old_state.yaml"
-        path.write_text(yaml_lib.dump({
-            "task_description": "desc",
-            "strategy": "old strategy",
-            "buffer": [{"task": "t", "output": "o", "reward": 5}],
-        }))
-
-        with patch("fasticrl.icrl_learner.LearnerAgent"), \
-             patch("fasticrl.icrl_learner.RewardAgent"), \
-             patch("fasticrl.icrl_learner.StrategistAgent"):
-            loaded = ICRLLearner.from_yaml(
-                str(path),
-                learner_model=mock_model,
-                reward_model=mock_model,
-                strategy_model=mock_model,
-            )
-        assert loaded.system_context == ""
-
-
-# ---------------------------------------------------------------------------
 # train / eval mode
 # ---------------------------------------------------------------------------
 
@@ -546,7 +478,6 @@ class TestEvalSystemMessage:
             mock_model,
             buffer=sample_attempts,
             strategy="my strategy",
-            system_context="my persona",
         )
         assert l.eval_system_message() == l.agent_save_state.eval_system_message()
 
@@ -555,10 +486,10 @@ class TestEvalSystemMessage:
             mock_model,
             buffer=sample_attempts,
             strategy="unique_strategy_abc",
-            system_context="unique_persona_def",
+            task_description="unique_domain_def",
         )
         message = l.eval_system_message()
-        assert "unique_persona_def" in message
+        assert "unique_domain_def" in message
         assert "# Learned Strategy" in message
         assert "unique_strategy_abc" in message
         assert message.count("<attempt>") == len(sample_attempts)

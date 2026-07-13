@@ -28,18 +28,6 @@ class TestLearnerAgentInit:
             agent = LearnerAgent(model=mock_model)
         assert agent.system_message == ICRL_LEARNING_SYSTEM_PROMPT
 
-    def test_empty_system_context_leaves_system_message_unchanged(self, mock_model):
-        with patch("agno.agent.Agent.__init__", return_value=None):
-            agent = LearnerAgent(model=mock_model, system_context="")
-        assert agent.system_message == ICRL_LEARNING_SYSTEM_PROMPT
-
-    def test_system_context_appended_to_system_message(self, mock_model):
-        with patch("agno.agent.Agent.__init__", return_value=None):
-            agent = LearnerAgent(model=mock_model, system_context="unique_context_abc")
-        assert agent.system_message.startswith(ICRL_LEARNING_SYSTEM_PROMPT)
-        assert "### Agent Context" in agent.system_message
-        assert "unique_context_abc" in agent.system_message
-
 
 def _make_learner_output(**kwargs):
     defaults = dict(decision="EXPLOIT", reflection="stable", learning_output="x")

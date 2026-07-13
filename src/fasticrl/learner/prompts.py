@@ -28,12 +28,6 @@ Use this decision framework:
 4. Set `learning_output` to your answer to the task — no meta-commentary, no decision labels, just the answer.
 """.strip()
 
-SYSTEM_CONTEXT_SECTION_TEMPLATE = """
-### Agent Context
-
-{system_context}
-""".strip()
-
 ICRL_EVAL_SYSTEM_PROMPT = """
 You are an agent that has completed In-Context Reinforcement Learning (ICRL) training. Your policy is frozen: apply the learned strategy below to the task you are given.
 
