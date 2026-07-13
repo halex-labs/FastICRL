@@ -4,12 +4,10 @@
   <a href="https://pypi.org/project/fasticrl/"><img src="https://img.shields.io/pypi/v/fasticrl" alt="PyPI version"></a>
   <a href="https://pypi.org/project/fasticrl/"><img src="https://img.shields.io/pypi/pyversions/fasticrl" alt="Python"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT"></a>
-  <img src="https://img.shields.io/badge/no%20fine--tuning-required-brightgreen" alt="No fine-tuning required">
-  <img src="https://img.shields.io/badge/no%20GPU-required-blue" alt="No GPU required">
   <a href="https://github.com/agno-agi/agno"><img src="https://img.shields.io/badge/powered%20by-agno-8A2BE2" alt="Powered by agno"></a>
 </p>
 
-**In-Context Reinforcement Learning for LLMs — no fine-tuning, no gradient updates, no GPU.**
+**In-Context Reinforcement Learning for LLMs — no fine-tuning, no gradient updates.**
 
 FastICRL implements the ICRL paradigm from [_Reward Is Enough: LLMs Are In-Context Reinforcement Learners_](https://arxiv.org/abs/2506.06303) (Song et al., 2025). A learner LLM improves its outputs purely by reading its own history of attempts and rewards inside the context window — guided by a meta-cognitive strategist. No training, no infrastructure, just inference.
 
@@ -105,14 +103,16 @@ print(learner.strategy)
 ```python
 ICRLLearner(
     learner_model,        # agno Model for the learner agent
-    reward_model,         # agno Model for the reward agent
-    strategy_model,       # agno Model for the strategist agent
-    task_description,     # describes the overall task domain (required)
+    reward_model,         # agno Model for the reward agent (optional; needed for training)
+    strategy_model,       # agno Model for the strategist agent (optional; needed for strategy updates)
+    task_description,     # the agent's domain/identity framing (required)
     tasks,                # list of concrete task instances to cycle through
     buffer,               # optional: pre-loaded list of Attempt objects
     strategy,             # optional: pre-loaded strategy string
 )
 ```
+
+> **Note:** `task_description` should carry only the agent's domain/identity framing (what kind of expert it is, what it works on). Do not include exploration or learning instructions — those are FastICRL's job, baked into its own system prompts.
 
 #### Key methods
 
@@ -123,8 +123,12 @@ ICRLLearner(
 | `generate_reward(task, action)`                                        | Score a learner output with the reward agent                                                                                                                                        |
 | `generate_attempt_by_present_task()`                                   | Single step: generate + score the current task                                                                                                                                      |
 | `update_strategy()`                                                    | Ask the strategist to refine the strategy from the current buffer                                                                                                                   |
+| `train()` / `eval()`                                                   | Switch between training mode (default) and inference mode; `mode` property reports the current mode                                                                                 |
+| `run(task)`                                                            | Eval-mode inference: one LLM call applying the learned strategy, returns the answer string                                                                                          |
+| `eval_system_message()`                                                | The frozen-policy system prompt (task_description + eval framing + strategy + experience buffer)                                                                                    |
+| `to_eval_agent(model=None, name=None)`                                 | Build a plain agno `Agent` with the eval system prompt — e.g. to embed the trained expert in an agno Team                                                                           |
 | `to_yaml(path)`                                                        | Persist the full agent state (buffer + strategy) to a YAML file                                                                                                                     |
-| `ICRLLearner.from_yaml(path, ...)`                                     | Resume from a saved state                                                                                                                                                           |
+| `ICRLLearner.from_yaml(path, ...)`                                     | Resume from a saved state (`reward_model`/`strategy_model` optional for eval-only use)                                                                                              |
 
 ---
 
@@ -142,6 +146,28 @@ learner = ICRLLearner.from_yaml(
     strategy_model=model,
 )
 learner.auto_learn(episodes=5)
+```
+
+---
+
+## Inference (eval mode)
+
+Once trained, an agent can be switched to eval mode — a frozen policy that applies the learned strategy in a single LLM call per task: no reward scoring, no buffer growth, no exploration.
+
+```python
+# Train and persist
+learner.auto_learn(episodes=5)
+learner.to_yaml("expert.yaml")
+
+# Later: load for inference only — no reward/strategy models needed
+expert = ICRLLearner.from_yaml("expert.yaml", learner_model=model).eval()
+answer = expert.run("Compact mechanical keyboard")
+```
+
+To embed a trained expert as a member of an [agno](https://github.com/agno-agi/agno) Team, use `to_eval_agent()` — it returns a plain agno `Agent` carrying the frozen-policy system prompt (leave `model=None` to let the team supply one):
+
+```python
+expert_agent = expert.to_eval_agent(name="copywriting-expert")
 ```
 
 ---
