@@ -10,7 +10,7 @@ from fasticrl.models.attempt import Attempt
 # Helpers
 # ---------------------------------------------------------------------------
 
-def make_learner(mock_model, tasks=None, buffer=None, strategy="", task_description="Solve arithmetic"):
+def make_learner(mock_model, tasks=None, buffer=None, strategy="", task_description="Solve arithmetic", system_context=""):
     """Construct an ICRLLearner with all three sub-agents mocked out."""
     tasks = tasks if tasks is not None else ["1+1", "2+2", "3+3"]
     with patch("fasticrl.icrl_learner.LearnerAgent"), \
@@ -24,6 +24,7 @@ def make_learner(mock_model, tasks=None, buffer=None, strategy="", task_descript
             tasks=tasks,
             buffer=buffer or [],
             strategy=strategy,
+            system_context=system_context,
         )
 
 
@@ -396,3 +397,237 @@ class TestYamlPersistence:
                 strategy_model=mock_model,
             )
         assert loaded.episode == len(sample_attempts)
+
+
+# ---------------------------------------------------------------------------
+# system_context
+# ---------------------------------------------------------------------------
+
+class TestSystemContext:
+    def test_default_is_empty(self, learner):
+        assert learner.system_context == ""
+
+    def test_stored_on_learner(self, mock_model):
+        l = make_learner(mock_model, system_context="unique_context_123")
+        assert l.system_context == "unique_context_123"
+
+    def test_passed_to_learner_agent(self, mock_model):
+        with patch("fasticrl.icrl_learner.LearnerAgent") as mock_learner_cls, \
+             patch("fasticrl.icrl_learner.RewardAgent"), \
+             patch("fasticrl.icrl_learner.StrategistAgent"):
+            ICRLLearner(
+                learner_model=mock_model,
+                reward_model=mock_model,
+                strategy_model=mock_model,
+                task_description="desc",
+                system_context="unique_context_456",
+            )
+        call_kwargs = mock_learner_cls.call_args
+        assert call_kwargs.kwargs["system_context"] == "unique_context_456"
+
+    def test_included_in_save_state(self, mock_model):
+        l = make_learner(mock_model, system_context="persona text")
+        assert l.agent_save_state.system_context == "persona text"
+
+    def test_roundtrip_system_context(self, mock_model, tmp_path):
+        l = make_learner(mock_model, system_context="unique_context_789")
+        path = str(tmp_path / "state")
+        l.to_yaml(path)
+
+        with patch("fasticrl.icrl_learner.LearnerAgent"), \
+             patch("fasticrl.icrl_learner.RewardAgent"), \
+             patch("fasticrl.icrl_learner.StrategistAgent"):
+            loaded = ICRLLearner.from_yaml(
+                path + ".yaml",
+                learner_model=mock_model,
+                reward_model=mock_model,
+                strategy_model=mock_model,
+            )
+        assert loaded.system_context == "unique_context_789"
+
+    def test_v1_0_0_yaml_without_key_loads_as_empty(self, mock_model, tmp_path):
+        import yaml as yaml_lib
+        path = tmp_path / "old_state.yaml"
+        path.write_text(yaml_lib.dump({
+            "task_description": "desc",
+            "strategy": "old strategy",
+            "buffer": [{"task": "t", "output": "o", "reward": 5}],
+        }))
+
+        with patch("fasticrl.icrl_learner.LearnerAgent"), \
+             patch("fasticrl.icrl_learner.RewardAgent"), \
+             patch("fasticrl.icrl_learner.StrategistAgent"):
+            loaded = ICRLLearner.from_yaml(
+                str(path),
+                learner_model=mock_model,
+                reward_model=mock_model,
+                strategy_model=mock_model,
+            )
+        assert loaded.system_context == ""
+
+
+# ---------------------------------------------------------------------------
+# train / eval mode
+# ---------------------------------------------------------------------------
+
+class TestTrainEvalMode:
+    def test_default_mode_is_train(self, learner):
+        assert learner.mode == "train"
+
+    def test_eval_switches_mode(self, learner):
+        learner.eval()
+        assert learner.mode == "eval"
+
+    def test_train_switches_back(self, learner):
+        learner.eval()
+        learner.train()
+        assert learner.mode == "train"
+
+    def test_train_and_eval_return_self(self, learner):
+        assert learner.eval() is learner
+        assert learner.train() is learner
+
+    def test_mode_property_is_read_only(self, learner):
+        with pytest.raises(AttributeError):
+            learner.mode = "eval"
+
+    def test_run_raises_in_train_mode(self, learner):
+        with pytest.raises(RuntimeError, match=r"eval"):
+            learner.run("some task")
+
+    def test_auto_learn_raises_in_eval_mode(self, learner):
+        learner.eval()
+        with pytest.raises(RuntimeError, match=r"\.train\(\)"):
+            learner.auto_learn(episodes=1)
+
+    def test_update_strategy_raises_in_eval_mode(self, learner):
+        learner.eval()
+        with pytest.raises(RuntimeError, match=r"\.train\(\)"):
+            learner.update_strategy()
+
+
+class TestRun:
+    def test_returns_content_string(self, learner):
+        learner.eval()
+        with patch("fasticrl.icrl_learner.Agent") as mock_agent_cls:
+            mock_agent_cls.return_value.run.return_value.content = "the answer"
+            result = learner.run("some task")
+        assert result == "the answer"
+
+    def test_builds_agent_with_eval_system_message(self, learner):
+        learner.eval()
+        with patch("fasticrl.icrl_learner.Agent") as mock_agent_cls:
+            mock_agent_cls.return_value.run.return_value.content = "x"
+            learner.run("some task")
+        call_kwargs = mock_agent_cls.call_args
+        assert call_kwargs.kwargs["system_message"] == learner.eval_system_message()
+        assert call_kwargs.kwargs["model"] is learner.learner_model
+
+    def test_no_reward_call_and_state_unchanged(self, mock_model, sample_attempts):
+        l = make_learner(mock_model, buffer=list(sample_attempts), strategy="keep me")
+        l.eval()
+        with patch("fasticrl.icrl_learner.Agent") as mock_agent_cls:
+            mock_agent_cls.return_value.run.return_value.content = "x"
+            l.run("some task")
+        l.reward_agent.generate_reward_output.assert_not_called()
+        l.strategist_agent.generate_new_strategy.assert_not_called()
+        assert l.buffer == sample_attempts
+        assert l.strategy == "keep me"
+
+
+# ---------------------------------------------------------------------------
+# eval_system_message / to_eval_agent
+# ---------------------------------------------------------------------------
+
+class TestEvalSystemMessage:
+    def test_delegates_to_save_state(self, mock_model, sample_attempts):
+        l = make_learner(
+            mock_model,
+            buffer=sample_attempts,
+            strategy="my strategy",
+            system_context="my persona",
+        )
+        assert l.eval_system_message() == l.agent_save_state.eval_system_message()
+
+    def test_contains_all_sections(self, mock_model, sample_attempts):
+        l = make_learner(
+            mock_model,
+            buffer=sample_attempts,
+            strategy="unique_strategy_abc",
+            system_context="unique_persona_def",
+        )
+        message = l.eval_system_message()
+        assert "unique_persona_def" in message
+        assert "# Learned Strategy" in message
+        assert "unique_strategy_abc" in message
+        assert message.count("<attempt>") == len(sample_attempts)
+        assert "EXPLORE" not in message
+
+
+class TestToEvalAgent:
+    def test_returns_agent_with_eval_system_message(self, mock_model, sample_attempts):
+        from agno.agent import Agent
+        l = make_learner(mock_model, buffer=sample_attempts, strategy="s")
+        agent = l.to_eval_agent()
+        assert isinstance(agent, Agent)
+        assert agent.system_message == l.eval_system_message()
+
+    def test_model_defaults_to_none(self, learner):
+        agent = learner.to_eval_agent()
+        assert agent.model is None
+
+    def test_model_and_name_pass_through(self, learner):
+        from unittest.mock import MagicMock
+        from agno.models.base import Model
+        model = MagicMock(spec=Model)
+        agent = learner.to_eval_agent(model=model, name="expert-1")
+        assert agent.model is model
+        assert agent.name == "expert-1"
+
+
+# ---------------------------------------------------------------------------
+# eval-only loading
+# ---------------------------------------------------------------------------
+
+class TestEvalOnlyLoading:
+    def test_from_yaml_with_only_learner_model(self, mock_model, tmp_path):
+        l = make_learner(mock_model, strategy="s")
+        path = str(tmp_path / "state")
+        l.to_yaml(path)
+
+        with patch("fasticrl.icrl_learner.LearnerAgent"):
+            loaded = ICRLLearner.from_yaml(path + ".yaml", learner_model=mock_model)
+        assert loaded.reward_agent is None
+        assert loaded.strategist_agent is None
+
+    def test_eval_run_works_without_reward_and_strategy_models(self, mock_model, tmp_path):
+        l = make_learner(mock_model, strategy="s")
+        path = str(tmp_path / "state")
+        l.to_yaml(path)
+
+        with patch("fasticrl.icrl_learner.LearnerAgent"):
+            loaded = ICRLLearner.from_yaml(path + ".yaml", learner_model=mock_model)
+        loaded.eval()
+        with patch("fasticrl.icrl_learner.Agent") as mock_agent_cls:
+            mock_agent_cls.return_value.run.return_value.content = "answer"
+            assert loaded.run("task") == "answer"
+
+    def test_auto_learn_raises_without_reward_model(self, mock_model, tmp_path):
+        l = make_learner(mock_model)
+        path = str(tmp_path / "state")
+        l.to_yaml(path)
+
+        with patch("fasticrl.icrl_learner.LearnerAgent"):
+            loaded = ICRLLearner.from_yaml(path + ".yaml", learner_model=mock_model)
+        with pytest.raises(RuntimeError, match="reward_model"):
+            loaded.auto_learn(episodes=1)
+
+    def test_update_strategy_raises_without_strategy_model(self, mock_model, tmp_path):
+        l = make_learner(mock_model)
+        path = str(tmp_path / "state")
+        l.to_yaml(path)
+
+        with patch("fasticrl.icrl_learner.LearnerAgent"):
+            loaded = ICRLLearner.from_yaml(path + ".yaml", learner_model=mock_model)
+        with pytest.raises(RuntimeError, match="strategy_model"):
+            loaded.update_strategy()

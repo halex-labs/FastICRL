@@ -136,3 +136,73 @@ class TestAgentSaveState:
         assert restored.task_description == original.task_description
         assert restored.strategy == original.strategy
         assert len(restored.buffer) == len(original.buffer)
+
+    def test_system_context_defaults_to_empty(self):
+        state = AgentSaveState(task_description="desc")
+        assert state.system_context == ""
+
+    def test_v1_0_0_payload_without_system_context_loads(self):
+        state = AgentSaveState.model_validate({"task_description": "desc"})
+        assert state.system_context == ""
+
+    def test_system_context_roundtrip(self):
+        original = AgentSaveState(task_description="desc", system_context="persona")
+        restored = AgentSaveState.model_validate(original.model_dump(mode="json"))
+        assert restored.system_context == "persona"
+
+
+class TestAgentSaveStateAttemptsAsXml:
+    def test_empty_buffer_returns_empty_string(self):
+        state = AgentSaveState(task_description="desc")
+        assert state.attempts_as_xml() == ""
+
+    def test_renders_attempts_in_xml(self, sample_attempts):
+        state = AgentSaveState(task_description="desc", buffer=sample_attempts)
+        xml = state.attempts_as_xml()
+        assert xml.count("<attempt>") == 2
+        assert "Task: solve 1+1" in xml
+        assert "Output: 2" in xml
+        assert "Reward: 9" in xml
+
+
+class TestAgentSaveStateEvalSystemMessage:
+    def test_works_on_bare_save_state(self):
+        state = AgentSaveState(task_description="desc")
+        message = state.eval_system_message()
+        assert isinstance(message, str)
+        assert len(message) > 0
+
+    def test_contains_system_context(self):
+        state = AgentSaveState(task_description="desc", system_context="unique_persona_xyz")
+        assert "unique_persona_xyz" in state.eval_system_message()
+
+    def test_contains_eval_framing(self):
+        state = AgentSaveState(task_description="desc")
+        message = state.eval_system_message()
+        assert "In-Context Reinforcement Learning" in message
+        assert "frozen" in message
+
+    def test_contains_strategy_section(self):
+        state = AgentSaveState(task_description="desc", strategy="unique_strategy_uvw")
+        message = state.eval_system_message()
+        assert "# Learned Strategy" in message
+        assert "unique_strategy_uvw" in message
+
+    def test_contains_all_buffer_attempts(self, sample_attempts):
+        state = AgentSaveState(task_description="desc", buffer=sample_attempts)
+        message = state.eval_system_message()
+        assert "# Past Attempts (Experience Buffer)" in message
+        assert message.count("<attempt>") == len(sample_attempts)
+        for attempt in sample_attempts:
+            assert f"Task: {attempt.task}" in message
+            assert f"Output: {attempt.output}" in message
+            assert f"Reward: {attempt.reward}" in message
+
+    def test_does_not_contain_training_loop_language(self, sample_attempts):
+        state = AgentSaveState(
+            task_description="desc",
+            strategy="be brief",
+            system_context="persona",
+            buffer=sample_attempts,
+        )
+        assert "EXPLORE" not in state.eval_system_message()

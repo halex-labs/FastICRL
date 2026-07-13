@@ -3,6 +3,7 @@ from fasticrl.strategist.models.strategy_output import StrategyOutput
 import math
 import tqdm
 import yaml
+from agno.agent import Agent
 from agno.models.base import Model
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
@@ -21,12 +22,13 @@ class ICRLLearner:
     def __init__(
         self,
         learner_model: Model,
-        reward_model: Model,
-        strategy_model: Model,
+        reward_model: Model = None,
+        strategy_model: Model = None,
         task_description: str = sentinel._sentinel,
         tasks: list[str] = None,
         buffer: list[Attempt] = None,
         strategy: str = "",
+        system_context: str = "",
     ):
         if task_description is sentinel._sentinel:
             raise ValueError("task_description must be provided")
@@ -37,12 +39,35 @@ class ICRLLearner:
         self.task_description = task_description
         self.tasks = tasks if tasks is not None else []
         self.strategy = strategy
+        self.system_context = system_context
 
-        self.learner_agent = LearnerAgent(model=learner_model)
-        self.reward_agent = RewardAgent(model=reward_model)
-        self.strategist_agent = StrategistAgent(model=strategy_model)
+        self.learner_model = learner_model
+        self.learner_agent = LearnerAgent(
+            model=learner_model, system_context=system_context
+        )
+        self.reward_agent = (
+            RewardAgent(model=reward_model) if reward_model is not None else None
+        )
+        self.strategist_agent = (
+            StrategistAgent(model=strategy_model)
+            if strategy_model is not None
+            else None
+        )
 
         self.episode = len(self.buffer)
+        self._mode = "train"
+
+    @property
+    def mode(self) -> str:
+        return self._mode
+
+    def train(self) -> "ICRLLearner":
+        self._mode = "train"
+        return self
+
+    def eval(self) -> "ICRLLearner":
+        self._mode = "eval"
+        return self
 
     def auto_learn(
         self,
@@ -51,6 +76,14 @@ class ICRLLearner:
         cli_mode: bool = False,
         strategy_update_interval: int = None,
     ):
+        if self._mode == "eval":
+            raise RuntimeError(
+                "auto_learn() is not available in eval mode — switch back with .train()"
+            )
+        if self.reward_agent is None:
+            raise RuntimeError(
+                "auto_learn() requires a reward_model — pass one to ICRLLearner"
+            )
         if not self.tasks:
             raise ValueError("tasks list is empty — nothing to learn from")
 
@@ -82,15 +115,19 @@ class ICRLLearner:
             if strategy_update_interval is not None and strategy_update_interval > 0 and (i + 1) % strategy_update_interval == 0:
                 self.update_strategy()
 
-    def __attempts_as_xml(self) -> str:
-        attempts = ""
-        for attempt in self.buffer:
-            attempts += (
-                "<attempt>\n"
-                + f"\tTask: {attempt.task}\n\tOutput: {attempt.output}\n\tReward: {str(attempt.reward)}"
-                + "\n</attempt>\n"
+    def run(self, task: str) -> str:
+        if self._mode != "eval":
+            raise RuntimeError(
+                "run() is only available in eval mode — call .eval() first"
             )
-        return attempts.strip()
+
+        agent = Agent(
+            model=self.learner_model, system_message=self.eval_system_message()
+        )
+        return agent.run(task).content
+
+    def __attempts_as_xml(self) -> str:
+        return self.agent_save_state.attempts_as_xml()
 
     def generate_action(self, task: str, buffer_as_xml: str = None) -> LearnerOutput:
         return self.learner_agent.generate_learning_output(
@@ -101,6 +138,10 @@ class ICRLLearner:
         )
 
     def generate_reward(self, task: str, action: LearnerOutput) -> RewardOutput:
+        if self.reward_agent is None:
+            raise RuntimeError(
+                "generate_reward() requires a reward_model — pass one to ICRLLearner"
+            )
         return self.reward_agent.generate_reward_output(
             task=task, output=action.learning_output
         )
@@ -118,6 +159,14 @@ class ICRLLearner:
         return self._generate_attempt_for_task(self._present_learning_task)
 
     def update_strategy(self):
+        if self._mode == "eval":
+            raise RuntimeError(
+                "update_strategy() is not available in eval mode — switch back with .train()"
+            )
+        if self.strategist_agent is None:
+            raise RuntimeError(
+                "update_strategy() requires a strategy_model — pass one to ICRLLearner"
+            )
         strategist_out: StrategyOutput = self.strategist_agent.generate_new_strategy(
             task_description=self.task_description,
             existing_strategy=self.strategy,
@@ -135,6 +184,15 @@ class ICRLLearner:
             task_description=self.task_description,
             strategy=self.strategy,
             buffer=[dict(b.model_dump(mode="json")) for b in self.buffer],
+            system_context=self.system_context,
+        )
+
+    def eval_system_message(self) -> str:
+        return self.agent_save_state.eval_system_message()
+
+    def to_eval_agent(self, model: Model = None, name: str | None = None) -> Agent:
+        return Agent(
+            model=model, name=name, system_message=self.eval_system_message()
         )
 
     def to_yaml(self, path: str):
@@ -150,7 +208,11 @@ class ICRLLearner:
 
     @classmethod
     def from_yaml(
-        cls, path: str, learner_model: Model, reward_model: Model, strategy_model: Model
+        cls,
+        path: str,
+        learner_model: Model,
+        reward_model: Model = None,
+        strategy_model: Model = None,
     ):
         with open(path, "r") as f:
             save_state = yaml.load(f, Loader=yaml.SafeLoader)
@@ -160,6 +222,7 @@ class ICRLLearner:
                 task_description=agent_state.task_description,
                 buffer=agent_state.buffer,
                 strategy=agent_state.strategy,
+                system_context=agent_state.system_context,
                 learner_model=learner_model,
                 reward_model=reward_model,
                 strategy_model=strategy_model,
