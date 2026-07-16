@@ -18,7 +18,8 @@ Use this decision framework:
 
 ### Input Structure (XML):
 - <attempts>: Historical (input, output, reward) triples. Your learning signal.
-- <taskdescription>: The specific sub-task to solve this turn.
+- <task>: The specific task instance to solve this turn.
+- <task_description>: The general description of the task domain. Constant across turns.
 - <strategy>: Accumulated strategy derived from past attempts. Empty on first run.
 
 ### Core Directives:
@@ -45,9 +46,9 @@ ICRL_LEARNING_INPUT_PROMPT = """
     {task}
 </task>
 
-<taskdescription>
+<task_description>
     {task_description}
-</taskdescription>
+</task_description>
 
 <strategy>
     {strategy}
