@@ -1,6 +1,6 @@
 [project]
 name = "fasticrl"
-version = "1.1.1"
+version = "1.1.2"
 description = "In-Context Reinforcement Learning framework for LLMs — no fine-tuning required."
 keywords = [
     "reinforcement-learning",

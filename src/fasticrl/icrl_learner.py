@@ -1,6 +1,7 @@
 from enum import Enum
 from fasticrl.strategist.models.strategy_output import StrategyOutput
 
+import logging
 import math
 import tqdm
 import yaml
@@ -14,9 +15,12 @@ from fasticrl.learner.core import LearnerAgent
 from fasticrl.learner.models.learn_output import LearnerOutput
 from fasticrl.models.agent_save_state import AgentSaveState
 from fasticrl.models.attempt import Attempt
+from fasticrl.models.structured import StructuredOutputError
 from fasticrl.reward.core import RewardAgent
 from fasticrl.reward.models.reward_output import RewardOutput
 from fasticrl.strategist.core import StrategistAgent
+
+logger = logging.getLogger("fasticrl")
 
 class ICRLLearnerMode(Enum):
     TRAIN = "train"
@@ -92,6 +96,8 @@ class ICRLLearner:
             episodes = math.ceil(len(self.tasks) / batch_size)
 
         iterator = tqdm.tqdm(range(episodes)) if cli_mode else range(episodes)
+        added = 0
+        failed = 0
 
         for i in iterator:
             batch_tasks = [
@@ -102,19 +108,37 @@ class ICRLLearner:
             buffer_snapshot = self.__attempts_as_xml()
 
             if batch_size == 1:
-                attempts = [self._generate_attempt_for_task(batch_tasks[0], buffer_snapshot)]
+                results = [self._try_generate_attempt(batch_tasks[0], buffer_snapshot)]
             else:
                 with ThreadPoolExecutor(max_workers=batch_size) as pool:
-                    attempts = list(pool.map(
-                        partial(self._generate_attempt_for_task, buffer_as_xml=buffer_snapshot),
+                    results = list(pool.map(
+                        partial(self._try_generate_attempt, buffer_as_xml=buffer_snapshot),
                         batch_tasks,
                     ))
 
+            attempts = [a for a in results if a is not None]
             self.buffer.extend(attempts)
+            added += len(attempts)
+            failed += len(results) - len(attempts)
+            # Advance past skipped tasks too, so one task that keeps failing
+            # is not retried on every episode.
             self.episode += batch_size
 
             if strategy_update_interval is not None and strategy_update_interval > 0 and (i + 1) % strategy_update_interval == 0:
                 self.update_strategy()
+
+        if failed:
+            logger.warning(
+                "auto_learn: skipped %d of %d attempt(s) because the model "
+                "returned no valid structured output",
+                failed,
+                added + failed,
+            )
+        if added == 0:
+            raise StructuredOutputError(
+                f"auto_learn: all {failed} attempt(s) failed — no attempt was "
+                "added to the buffer"
+            )
 
     def run(self, task: str) -> str:
         if self._mode != ICRLLearnerMode.EVAL:
@@ -156,10 +180,22 @@ class ICRLLearner:
             output=learner_output.learning_output,
         )
 
+    def _try_generate_attempt(self, task: str, buffer_as_xml: str = None) -> Attempt | None:
+        """Like _generate_attempt_for_task, but returns None instead of
+        raising when the learner or reward model gives no valid output, so
+        one bad call does not abort the whole training run."""
+        try:
+            return self._generate_attempt_for_task(task, buffer_as_xml=buffer_as_xml)
+        except StructuredOutputError as exc:
+            logger.warning("Skipping attempt for task %r: %s", task[:80], exc)
+            return None
+
     def generate_attempt_by_present_task(self) -> Attempt:
         return self._generate_attempt_for_task(self._present_learning_task)
 
-    def update_strategy(self):
+    def update_strategy(self) -> bool:
+        """Ask the strategist for a new strategy. Returns False and keeps the
+        current strategy if it gives no valid output."""
         if self._mode == ICRLLearnerMode.EVAL:
             raise RuntimeError(
                 "update_strategy() is not available in eval mode — switch back with .train()"
@@ -168,12 +204,17 @@ class ICRLLearner:
             raise RuntimeError(
                 "update_strategy() requires a strategy_model — pass one to ICRLLearner"
             )
-        strategist_out: StrategyOutput = self.strategist_agent.generate_new_strategy(
-            task_description=self.task_description,
-            existing_strategy=self.strategy,
-            buffer_as_xml=self.__attempts_as_xml(),
-        )
+        try:
+            strategist_out: StrategyOutput = self.strategist_agent.generate_new_strategy(
+                task_description=self.task_description,
+                existing_strategy=self.strategy,
+                buffer_as_xml=self.__attempts_as_xml(),
+            )
+        except StructuredOutputError as exc:
+            logger.warning("Strategy update failed, keeping current strategy: %s", exc)
+            return False
         self.strategy = strategist_out.strategy
+        return True
 
     @property
     def _present_learning_task(self) -> str:
