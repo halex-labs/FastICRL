@@ -109,6 +109,7 @@ ICRLLearner(
     tasks,                # list of concrete task instances to cycle through
     buffer,               # optional: pre-loaded list of Attempt objects
     strategy,             # optional: pre-loaded strategy string
+    structured_output_retries=2,  # optional: extra calls when a reply is not valid JSON
 )
 ```
 
@@ -118,7 +119,7 @@ ICRLLearner(
 
 | Method                                                                 | Description                                                                                                                                                                         |
 | ---------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `auto_learn(episodes, batch_size, cli_mode, strategy_update_interval)` | Run N episodes. `batch_size > 1` parallelizes tasks with a thread pool. `cli_mode=True` shows a progress bar. `strategy_update_interval=K` refreshes the strategy every K episodes. |
+| `auto_learn(episodes, batch_size, cli_mode, strategy_update_interval, max_consecutive_failures)` | Run N episodes. `batch_size > 1` parallelizes tasks with a thread pool. `cli_mode=True` shows a progress bar. `strategy_update_interval=K` refreshes the strategy every K episodes. Failed attempts are skipped, see [Robustness](#robustness). |
 | `generate_action(task)`                                                | Run the learner on a single task and return its output                                                                                                                              |
 | `generate_reward(task, action)`                                        | Score a learner output with the reward agent                                                                                                                                        |
 | `generate_attempt_by_present_task()`                                   | Single step: generate + score the current task                                                                                                                                      |
@@ -129,6 +130,16 @@ ICRLLearner(
 | `to_eval_agent(model=None, name=None)`                                 | Build a plain agno `Agent` with the eval system prompt — e.g. to embed the trained expert in an agno Team                                                                           |
 | `to_yaml(path)`                                                        | Persist the full agent state (buffer + strategy) to a YAML file                                                                                                                     |
 | `ICRLLearner.from_yaml(path, ...)`                                     | Resume from a saved state (`reward_model`/`strategy_model` optional for eval-only use)                                                                                              |
+
+### Robustness
+
+Models do not always return valid structured output: a reasoning model can spend its whole `max_tokens` budget on reasoning and return an empty answer, which agno passes on as a raw string instead of raising.
+
+- **Checked calls.** The learner, reward and strategist agents check that each reply really is an instance of their schema (a JSON string or dict that validates is accepted as well). An invalid reply is retried up to `structured_output_retries` times (default 2) with a hint to answer with the JSON object only. After that, `fasticrl.StructuredOutputError` is raised. It carries `agent_name`, `schema`, `attempts`, `content_length`, `output_tokens`, `reasoning_chars` and `finish_reason`. agno does not keep `finish_reason`, so it is `"unknown"` unless something stores it in `RunOutput.model_provider_data["finish_reason"]`.
+- **Skipped attempts.** In `auto_learn`, an attempt that still fails (a `StructuredOutputError` or an agno `ModelProviderError` such as a timeout) is logged and skipped: it does not enter the buffer, and training moves on to the next task. `fasticrl.TrainingAbortedError` is raised once `max_consecutive_failures` attempts (default 3; `0`/`None` disables the limit) failed in a row, or at the end if no attempt succeeded. `skipped_attempts` and `successful_attempts` count the outcomes.
+- **Strategy updates.** A failed strategy update inside `auto_learn` keeps the previous strategy. Calling `update_strategy()` yourself still raises.
+
+Warnings are logged on the `fasticrl` logger.
 
 ---
 
