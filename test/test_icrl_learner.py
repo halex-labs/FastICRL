@@ -5,6 +5,12 @@ from unittest.mock import patch
 
 from fasticrl.icrl_learner import ICRLLearner
 from fasticrl.models.attempt import Attempt
+import logging
+
+from agno.exceptions import ModelProviderError
+
+from fasticrl.learner.models.learn_output import LearnerOutput
+from fasticrl.structured_output import StructuredOutputError, TrainingAbortedError
 
 
 # ---------------------------------------------------------------------------
@@ -258,6 +264,140 @@ class TestAutoLearn:
              patch.object(learner, "update_strategy") as mock_update:
             learner.auto_learn(episodes=1, batch_size=1, strategy_update_interval=5)
         mock_update.assert_not_called()
+
+
+class TestAutoLearnRobustness:
+    """A failing attempt is skipped; training only aborts after too many
+    failures in a row or when nothing succeeded."""
+
+    @staticmethod
+    def _failure():
+        return StructuredOutputError("LearnerAgent", LearnerOutput, 3, "")
+
+    @staticmethod
+    def _ok(task="t"):
+        return Attempt(task=task, output="o", reward=5)
+
+    def test_single_failure_is_skipped(self, learner):
+        side = [self._ok("a"), self._failure(), self._ok("c")]
+        with patch.object(learner, "_generate_attempt_for_task", side_effect=side):
+            learner.auto_learn(episodes=3)
+        assert [a.task for a in learner.buffer] == ["a", "c"]
+        assert learner.skipped_attempts == 1
+        assert learner.successful_attempts == 2
+
+    def test_episode_advances_past_failed_attempt(self, learner):
+        side = [self._failure(), self._ok()]
+        with patch.object(learner, "_generate_attempt_for_task", side_effect=side) as gen:
+            learner.auto_learn(episodes=2)
+        assert learner.episode == 2
+        assert [c.args[0] for c in gen.call_args_list] == ["1+1", "2+2"]
+
+    def test_failure_is_logged(self, learner, caplog):
+        side = [self._failure(), self._ok()]
+        with caplog.at_level(logging.WARNING, logger="fasticrl"), \
+             patch.object(learner, "_generate_attempt_for_task", side_effect=side):
+            learner.auto_learn(episodes=2)
+        assert "Skipping training attempt" in caplog.text
+
+    def test_aborts_after_consecutive_failures(self, learner):
+        side = [self._ok()] + [self._failure()] * 3 + [self._ok()] * 5
+        with patch.object(learner, "_generate_attempt_for_task", side_effect=side) as gen:
+            with pytest.raises(TrainingAbortedError, match="3 attempt\\(s\\) failed in a row") as info:
+                learner.auto_learn(episodes=9, max_consecutive_failures=3)
+        assert gen.call_count == 4
+        assert isinstance(info.value.last_error, StructuredOutputError)
+        assert info.value.__cause__ is info.value.last_error
+        assert info.value.skipped == 3
+        assert info.value.successful == 1
+        assert len(learner.buffer) == 1
+
+    def test_success_resets_failure_counter(self, learner):
+        f = self._failure
+        side = [f(), f(), self._ok(), f(), f(), self._ok()]
+        with patch.object(learner, "_generate_attempt_for_task", side_effect=side):
+            learner.auto_learn(episodes=6, max_consecutive_failures=3)
+        assert len(learner.buffer) == 2
+        assert learner.skipped_attempts == 4
+
+    def test_aborts_when_nothing_succeeded(self, learner):
+        side = [self._failure()] * 3
+        with patch.object(learner, "_generate_attempt_for_task", side_effect=side):
+            with pytest.raises(TrainingAbortedError, match="no training attempt succeeded"):
+                learner.auto_learn(episodes=3, max_consecutive_failures=0)
+
+    def test_limit_disabled_with_none(self, learner):
+        side = [self._failure()] * 4 + [self._ok()]
+        with patch.object(learner, "_generate_attempt_for_task", side_effect=side):
+            learner.auto_learn(episodes=5, max_consecutive_failures=None)
+        assert len(learner.buffer) == 1
+
+    def test_provider_error_is_skipped(self, learner):
+        side = [ModelProviderError("Request timed out"), self._ok()]
+        with patch.object(learner, "_generate_attempt_for_task", side_effect=side):
+            learner.auto_learn(episodes=2)
+        assert len(learner.buffer) == 1
+        assert learner.skipped_attempts == 1
+
+    def test_programming_error_is_not_swallowed(self, learner):
+        with patch.object(learner, "_generate_attempt_for_task", side_effect=ValueError("bug")):
+            with pytest.raises(ValueError, match="bug"):
+                learner.auto_learn(episodes=2)
+
+    def test_batch_mode_keeps_successful_attempts(self, learner):
+        def gen(task, buffer_as_xml=None):
+            if task == "2+2":
+                raise self._failure()
+            return self._ok(task)
+
+        with patch.object(learner, "_generate_attempt_for_task", side_effect=gen):
+            learner.auto_learn(episodes=1, batch_size=3)
+        assert sorted(a.task for a in learner.buffer) == ["1+1", "3+3"]
+        assert learner.skipped_attempts == 1
+        assert learner.episode == 3
+
+    def test_batch_mode_aborts_on_consecutive_failures(self, learner):
+        def always_fail(task, buffer_as_xml=None):
+            raise self._failure()
+
+        with patch.object(learner, "_generate_attempt_for_task", side_effect=always_fail):
+            with pytest.raises(TrainingAbortedError):
+                learner.auto_learn(episodes=2, batch_size=3, max_consecutive_failures=3)
+        assert learner.episode == 3
+
+    def test_failed_strategy_update_keeps_old_strategy(self, mock_model):
+        l = make_learner(mock_model, strategy="old strategy")
+        l.strategist_agent.generate_new_strategy.side_effect = self._failure()
+        with patch.object(l, "_generate_attempt_for_task", return_value=self._ok()):
+            l.auto_learn(episodes=2, strategy_update_interval=1)
+        assert l.strategy == "old strategy"
+        assert len(l.buffer) == 2
+
+    def test_direct_update_strategy_still_raises(self, learner):
+        learner.strategist_agent.generate_new_strategy.side_effect = self._failure()
+        with pytest.raises(StructuredOutputError):
+            learner.update_strategy()
+
+    def test_valid_run_unchanged(self, learner):
+        with patch.object(learner, "_generate_attempt_for_task", return_value=self._ok()):
+            learner.auto_learn(episodes=3)
+        assert len(learner.buffer) == 3
+        assert learner.skipped_attempts == 0
+        assert learner.successful_attempts == 3
+
+    def test_structured_output_retries_passed_to_agents(self, mock_model):
+        with patch("fasticrl.icrl_learner.LearnerAgent") as LA, \
+             patch("fasticrl.icrl_learner.RewardAgent") as RA, \
+             patch("fasticrl.icrl_learner.StrategistAgent") as SA:
+            ICRLLearner(
+                learner_model=mock_model,
+                reward_model=mock_model,
+                strategy_model=mock_model,
+                task_description="d",
+                structured_output_retries=5,
+            )
+        for agent_cls in (LA, RA, SA):
+            assert agent_cls.call_args.kwargs["structured_output_retries"] == 5
 
 
 # ---------------------------------------------------------------------------
