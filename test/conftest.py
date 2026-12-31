@@ -27,11 +27,7 @@ def sample_attempts():
 
 @pytest.fixture
 def learner_output():
-    return LearnerOutput(
-        decision="EXPLOIT",
-        reflection="Rewards are stable.",
-        learning_output="The answer is 42.",
-    )
+    return LearnerOutput(learning_output="The answer is 42.")
 
 
 @pytest.fixture
@@ -41,4 +37,8 @@ def reward_output():
 
 @pytest.fixture
 def strategy_output():
-    return StrategyOutput(strategy="Always be concise and accurate.")
+    return StrategyOutput(
+        strategy="Always be concise and accurate.",
+        deltas=["Added: be concise — short answers scored higher"],
+        explorations=["Try A", "Try B"],
+    )

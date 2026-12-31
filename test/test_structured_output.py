@@ -153,14 +153,14 @@ def make_agent(cls, retries=2):
         return cls(model=MagicMock(), structured_output_retries=retries)
 
 
-LEARNER_OUT = LearnerOutput(decision="EXPLORE", reflection="r", learning_output="42")
-STRATEGY_OUT = StrategyOutput(strategy="be precise")
+LEARNER_OUT = LearnerOutput(learning_output="42")
+STRATEGY_OUT = StrategyOutput(strategy="be precise", deltas=["Added: precision"])
 
 AGENT_CASES = [
     (
         LearnerAgent,
         lambda a: a.generate_learning_output(
-            buffer_as_xml="", task="t", task_description="d", strategy=""
+            task="t", task_description="d", strategy=""
         ),
         LEARNER_OUT,
     ),
