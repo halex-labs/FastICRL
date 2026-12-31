@@ -21,3 +21,14 @@ class StrategyOutput(BaseModel):
         str,
         Field(description="The complete revised strategy, with all deltas applied."),
     ]
+    # Listed after `strategy` because the ideas build on the new strategy.
+    explorations: Annotated[
+        list[str],
+        Field(
+            default_factory=list,
+            description=(
+                "2-4 concrete, testable approaches that are not yet part of the "
+                "strategy and could improve it. Each is tried in a later attempt."
+            ),
+        ),
+    ]

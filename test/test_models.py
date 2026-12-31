@@ -81,7 +81,10 @@ class TestStrategyOutput:
         assert out.deltas == []
 
     def test_deltas_listed_before_strategy(self):
-        assert list(StrategyOutput.model_fields) == ["deltas", "strategy"]
+        assert list(StrategyOutput.model_fields) == ["deltas", "strategy", "explorations"]
+
+    def test_explorations_default_empty(self):
+        assert StrategyOutput(strategy="").explorations == []
 
 
 class TestStrategyEntry:
@@ -89,8 +92,14 @@ class TestStrategyEntry:
         entry = StrategyEntry(strategy="s")
         assert entry.deltas == []
 
+    def test_explorations_default_empty(self):
+        assert StrategyEntry(strategy="s").explorations == []
+
+    def test_field_order(self):
+        assert list(StrategyEntry.model_fields) == ["strategy", "deltas", "explorations"]
+
     def test_roundtrip(self):
-        entry = StrategyEntry(strategy="s", deltas=["a", "b"])
+        entry = StrategyEntry(strategy="s", deltas=["a", "b"], explorations=["e"])
         assert StrategyEntry.model_validate(entry.model_dump()) == entry
 
 
@@ -104,6 +113,18 @@ class TestAttemptsAsXml:
         assert "Task: solve 1+1" in xml
         assert "Output: 2" in xml
         assert "Reward: 9" in xml
+        assert "Explored" not in xml
+
+    def test_renders_exploration(self):
+        xml = attempts_as_xml(
+            [Attempt(task="t", output="o", reward=7, exploration="Try A")]
+        )
+        assert xml.index("Task: t") < xml.index("Explored: Try A") < xml.index("Output: o")
+
+
+class TestAttempt:
+    def test_exploration_defaults_to_none(self):
+        assert Attempt(task="t", output="o", reward=1).exploration is None
 
 
 class TestAgentSaveState:

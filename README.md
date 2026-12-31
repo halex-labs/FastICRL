@@ -22,6 +22,7 @@ Three LLM agents collaborate in a feedback loop:
 │                   ICRLLearner                    │
 │                                                  │
 │  Task + Strategy ──► Learner ──► Reward Agent    │
+│  (+ exploration)                      │          │
 │        ▲                              │          │
 │        │                    Attempt   │          │
 │        │             (task, output, score)       │
@@ -31,17 +32,17 @@ Three LLM agents collaborate in a feedback loop:
 │        │                     (every X episodes)  │
 │        │                              ▼          │
 │        └──── new strategy ◄──── Strategist       │
-│              + deltas                            │
+│              + deltas + explorations             │
 └──────────────────────────────────────────────────┘
 ```
 
 | Agent          | Role                                                                                  |
 | -------------- | ------------------------------------------------------------------------------------- |
-| **Learner**    | Solves each task following the current strategy. It never sees past attempts          |
+| **Learner**    | Solves each task following the current strategy, trying one exploration idea per run in training. It never sees past attempts |
 | **Reward**     | Scores each output on a 0–10 scale (acts as the reward function)                      |
-| **Strategist** | Every X episodes, reads the attempts made since its last update and the current strategy, and writes a refined strategy plus the deltas (what it changed) |
+| **Strategist** | Every X episodes, reads the attempts made since its last update and the current strategy, and writes a refined strategy plus the deltas (what it changed) and 2–4 explorations (ideas to try next) |
 
-The learner's runs only produce rewarded attempts; learning happens in the strategy. After a strategy update the attempts it was built from are dropped, so each update sees only the newest runs. The strategy history, newest first, with the deltas of each version, is what gets saved.
+The learner's runs only produce rewarded attempts; learning happens in the strategy. To explore as well as exploit, each strategy update also brings explorations: ideas not yet in the strategy that could improve it. In training, the runs after an update each try one of them in turn (round-robin) and the attempt records which one it tried (`Attempt.exploration`), so the strategist can see which ideas paid off: it adopts those into the strategy (as deltas) and drops the rest. After a strategy update the attempts it was built from are dropped, so each update sees only the newest runs. The strategy history, newest first, with the deltas and explorations of each version, is what gets saved.
 
 Each agent can be backed by a different model — e.g. a cheap model for reward, a powerful one for the learner.
 
@@ -122,15 +123,15 @@ ICRLLearner(
 | Method                                                                 | Description                                                                                                                                                                         |
 | ---------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `auto_learn(episodes, batch_size, cli_mode, strategy_update_interval, max_consecutive_failures)` | Run N episodes. `batch_size > 1` parallelizes tasks with a thread pool. `cli_mode=True` shows a progress bar. `strategy_update_interval=X` refines the strategy every X episodes from the attempts since the last update; attempts left over at the end go into one final update (with `None`, that is the only update). Failed attempts are skipped, see [Robustness](#robustness). |
-| `generate_action(task)`                                                | Run the learner on a single task and return its output                                                                                                                              |
+| `generate_action(task, exploration=None)`                              | Run the learner on a single task and return its output; with `exploration`, the learner tries that idea in this run                                                                 |
 | `generate_reward(task, action)`                                        | Score a learner output with the reward agent                                                                                                                                        |
-| `generate_attempt_by_present_task()`                                   | Single step: generate + score the current task                                                                                                                                      |
-| `update_strategy()`                                                    | Ask the strategist to refine the strategy from the attempts since the last update (`buffer`); adds a new `StrategyEntry` with deltas and clears the buffer. Does nothing if the buffer is empty |
+| `generate_attempt_by_present_task()`                                   | Single step: generate + score the current task, trying the next exploration idea                                                                                                    |
+| `update_strategy()`                                                    | Ask the strategist to refine the strategy from the attempts since the last update (`buffer`); adds a new `StrategyEntry` with deltas and explorations, clears the buffer and restarts the exploration round-robin. Does nothing if the buffer is empty |
 | `train()` / `eval()`                                                   | Switch between training mode (default) and inference mode; `mode` property reports the current mode                                                                                 |
 | `run(task)`                                                            | Eval-mode inference: one LLM call applying the learned strategy, returns the answer string                                                                                          |
 | `eval_system_message()`                                                | The frozen-policy system prompt (task_description + eval framing + newest strategy)                                                                                    |
 | `to_eval_agent(model=None, name=None)`                                 | Build a plain agno `Agent` with the eval system prompt — e.g. to embed the trained expert in an agno Team                                                                           |
-| `to_yaml(path)`                                                        | Persist the agent state (task_description + strategy history with deltas) to a YAML file                                                                                                                     |
+| `to_yaml(path)`                                                        | Persist the agent state (task_description + strategy history with deltas and explorations) to a YAML file                                                                                                                     |
 | `ICRLLearner.from_yaml(path, ...)`                                     | Resume from a saved state (`reward_model`/`strategy_model` optional for eval-only use)                                                                                              |
 
 ### Robustness
@@ -161,7 +162,7 @@ learner = ICRLLearner.from_yaml(
 learner.auto_learn(episodes=5)
 ```
 
-The file holds the task description and the strategy history, newest first, each version with the deltas that produced it. Attempts are not saved.
+The file holds the task description and the strategy history, newest first, each version with the deltas that produced it and the explorations suggested for it. Attempts are not saved.
 
 ```yaml
 task_description: Write a concise, compelling product description for an e-commerce listing.
@@ -171,11 +172,18 @@ strategies:
   deltas:
   - 'Added: open with the strongest benefit (top-scoring outputs all did)'
   - 'Removed: bullet lists (scored lower than prose)'
+  explorations:
+  - Try opening with a question to the reader
+  - Try ending with a one-line call to action
 - strategy: |-
     Keep it under 80 words. ...
   deltas:
   - 'Initial: keep it under 80 words'
+  explorations:
+  - Try leading with the strongest benefit
 ```
+
+Each entry is a `StrategyEntry` with the fields `strategy`, `deltas` and `explorations` (both lists default to empty, so files without `explorations` still load).
 
 YAML files written by FastICRL 1.x (`strategy` + `buffer`) still load: the strategy becomes the only history entry and the buffer is dropped.
 
@@ -183,7 +191,7 @@ YAML files written by FastICRL 1.x (`strategy` + `buffer`) still load: the strat
 
 ## Inference (eval mode)
 
-Once trained, an agent can be switched to eval mode — a frozen policy that applies the learned strategy in a single LLM call per task: no reward scoring, no strategy updates, no exploration.
+Once trained, an agent can be switched to eval mode — a frozen policy that applies the learned strategy in a single LLM call per task: no reward scoring, no strategy updates, no exploration. The explorations of the strategy history are not part of the eval prompt.
 
 ```python
 # Train and persist

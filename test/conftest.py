@@ -40,4 +40,5 @@ def strategy_output():
     return StrategyOutput(
         strategy="Always be concise and accurate.",
         deltas=["Added: be concise — short answers scored higher"],
+        explorations=["Try A", "Try B"],
     )

@@ -84,11 +84,28 @@ class ICRLLearner:
 
         self.episode = 0
         self._mode = ICRLLearnerMode.TRAIN
+        # Position in the current strategy's explorations; reset on update.
+        self._exploration_cursor = 0
 
     @property
     def strategy(self) -> str:
         """The newest strategy, or ``""`` if none has been written yet."""
         return self.strategies[0].strategy if self.strategies else ""
+
+    @property
+    def explorations(self) -> list[str]:
+        """Ideas to try while the newest strategy is current, or ``[]``."""
+        return self.strategies[0].explorations if self.strategies else []
+
+    def _next_exploration(self) -> str | None:
+        """The next exploration idea in round-robin order, or ``None`` if
+        the current strategy has none. Called from the main thread only."""
+        explorations = self.explorations
+        if not explorations:
+            return None
+        exploration = explorations[self._exploration_cursor % len(explorations)]
+        self._exploration_cursor += 1
+        return exploration
 
     @property
     def mode(self) -> ICRLLearnerMode:
@@ -113,6 +130,9 @@ class ICRLLearner:
         """Run the training loop.
 
         Each attempt sees only the current strategy, never earlier attempts.
+        Once the strategist has suggested explorations, each attempt also
+        tries one of them, in round-robin order (explore), and the attempt
+        records which one it tried.
         Every ``strategy_update_interval`` episodes the strategist receives
         the attempts made since the last update together with the current
         strategy, and writes a new strategy plus the deltas that lead to it.
@@ -153,11 +173,22 @@ class ICRLLearner:
                 for j in range(batch_size)
             ]
 
+            # Chosen here, in the main thread, so the cursor needs no lock.
+            batch_explorations = [self._next_exploration() for _ in batch_tasks]
+
             if batch_size == 1:
-                results = [self._try_attempt_for_task(batch_tasks[0])]
+                results = [
+                    self._try_attempt_for_task(batch_tasks[0], batch_explorations[0])
+                ]
             else:
                 with ThreadPoolExecutor(max_workers=batch_size) as pool:
-                    results = list(pool.map(self._try_attempt_for_task, batch_tasks))
+                    results = list(
+                        pool.map(
+                            self._try_attempt_for_task,
+                            batch_tasks,
+                            batch_explorations,
+                        )
+                    )
 
             abort = False
             for result in results:
@@ -212,11 +243,14 @@ class ICRLLearner:
         )
         return agent.run(task).content
 
-    def generate_action(self, task: str) -> LearnerOutput:
+    def generate_action(
+        self, task: str, exploration: str | None = None
+    ) -> LearnerOutput:
         return self.learner_agent.generate_learning_output(
             task=task,
             task_description=self.task_description,
             strategy=self.strategy,
+            exploration=exploration,
         )
 
     def generate_reward(self, task: str, action: LearnerOutput) -> RewardOutput:
@@ -228,27 +262,34 @@ class ICRLLearner:
             task=task, output=action.learning_output
         )
 
-    def _generate_attempt_for_task(self, task: str) -> Attempt:
-        learner_output: LearnerOutput = self.generate_action(task)
+    def _generate_attempt_for_task(
+        self, task: str, exploration: str | None = None
+    ) -> Attempt:
+        learner_output: LearnerOutput = self.generate_action(task, exploration)
         reward_output: RewardOutput = self.generate_reward(task, learner_output)
         return Attempt(
             task=task,
             reward=reward_output.reward,
             output=learner_output.learning_output,
+            exploration=exploration,
         )
 
-    def _try_attempt_for_task(self, task: str) -> Attempt | Exception:
+    def _try_attempt_for_task(
+        self, task: str, exploration: str | None = None
+    ) -> Attempt | Exception:
         """Like ``_generate_attempt_for_task``, but a recoverable error is
         logged and returned instead of raised, so one bad reply does not stop
         the other attempts of a batch."""
         try:
-            return self._generate_attempt_for_task(task)
+            return self._generate_attempt_for_task(task, exploration)
         except _RECOVERABLE_ERRORS as error:
             logger.warning("Skipping training attempt for task %r: %s", task, error)
             return error
 
     def generate_attempt_by_present_task(self) -> Attempt:
-        return self._generate_attempt_for_task(self._present_learning_task)
+        return self._generate_attempt_for_task(
+            self._present_learning_task, self._next_exploration()
+        )
 
     def _try_update_strategy(self):
         """``update_strategy`` for the training loop: a recoverable error is
@@ -264,8 +305,9 @@ class ICRLLearner:
     def update_strategy(self):
         """Refine the strategy from the attempts made since the last update.
 
-        The new strategy and its deltas are put in front of ``strategies``
-        and the buffer is cleared. Does nothing if the buffer is empty.
+        The new strategy, its deltas and its explorations are put in front
+        of ``strategies``, the buffer is cleared and the exploration
+        round-robin starts over. Does nothing if the buffer is empty.
         """
         if self._mode == ICRLLearnerMode.EVAL:
             raise RuntimeError(
@@ -287,9 +329,11 @@ class ICRLLearner:
             StrategyEntry(
                 strategy=strategist_out.strategy,
                 deltas=list(strategist_out.deltas),
+                explorations=list(strategist_out.explorations),
             ),
         )
         self.buffer.clear()
+        self._exploration_cursor = 0
 
     @property
     def _present_learning_task(self) -> str:

@@ -7,10 +7,12 @@ You do not see your past attempts. Everything learned from them has been distill
 - <task>: The specific task instance to solve this turn.
 - <task_description>: The general description of the task domain. Constant across turns.
 - <strategy>: The current learned strategy. Empty before the first refinement: then solve the task as well as you can from the task description alone.
+- <exploration> (optional): An approach to try deliberately in this attempt, so its effect on the reward can be measured.
 
 ### Core Directives:
 1. Apply every directive in <strategy> that is relevant to the task.
-2. Set `learning_output` to your answer to the task — no meta-commentary, no mention of the strategy, just the answer.
+2. If an <exploration> is given, apply it in this attempt, even where it departs from the strategy. Everything else still follows the strategy.
+3. Set `learning_output` to your answer to the task — no meta-commentary, no mention of the strategy, just the answer.
 """.strip()
 
 ICRL_EVAL_SYSTEM_PROMPT = """
@@ -31,4 +33,10 @@ ICRL_LEARNING_INPUT_PROMPT = """
 <strategy>
     {strategy}
 </strategy>
+""".strip()
+
+ICRL_LEARNING_EXPLORATION_BLOCK = """
+<exploration>
+    {exploration}
+</exploration>
 """.strip()

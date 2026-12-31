@@ -197,7 +197,10 @@ class TestGenerateAction:
         learner.learner_agent.generate_learning_output.return_value = learner_output
         learner.generate_action("task")
         call_kwargs = learner.learner_agent.generate_learning_output.call_args
-        assert set(call_kwargs.kwargs) == {"task", "task_description", "strategy"}
+        assert set(call_kwargs.kwargs) == {
+            "task", "task_description", "strategy", "exploration"
+        }
+        assert call_kwargs.kwargs["exploration"] is None
 
 
 class TestGenerateReward:
@@ -275,7 +278,9 @@ class TestAutoLearn:
         l.reward_agent.generate_reward_output.return_value = reward_output
         l.auto_learn(episodes=3, strategy_update_interval=1)
         for call in l.learner_agent.generate_learning_output.call_args_list:
-            assert set(call.kwargs) == {"task", "task_description", "strategy"}
+            assert set(call.kwargs) == {
+                "task", "task_description", "strategy", "exploration"
+            }
 
 
 class TestAutoLearnStrategyUpdates:
@@ -423,7 +428,7 @@ class TestAutoLearnRobustness:
                 learner.auto_learn(episodes=2)
 
     def test_batch_mode_keeps_successful_attempts(self, learner):
-        def gen(task):
+        def gen(task, exploration=None):
             if task == "2+2":
                 raise self._failure()
             return self._ok(task)
@@ -435,7 +440,7 @@ class TestAutoLearnRobustness:
         assert learner.episode == 3
 
     def test_batch_mode_aborts_on_consecutive_failures(self, learner):
-        def always_fail(task):
+        def always_fail(task, exploration=None):
             raise self._failure()
 
         with patch.object(learner, "_generate_attempt_for_task", side_effect=always_fail):
@@ -498,6 +503,91 @@ class TestAutoLearnRobustness:
 # update_strategy
 # ---------------------------------------------------------------------------
 
+class TestExploration:
+    @pytest.fixture
+    def learner(self, mock_model, learner_output, reward_output):
+        l = make_learner(mock_model)
+        l.strategist_agent.generate_new_strategy.return_value = StrategyOutput(
+            strategy="new strategy", deltas=["Added: x"], explorations=["Try A", "Try B"]
+        )
+        l.learner_agent.generate_learning_output.return_value = learner_output
+        l.reward_agent.generate_reward_output.return_value = reward_output
+        return l
+
+    @staticmethod
+    def _explorations_passed(l):
+        return [
+            c.kwargs["exploration"]
+            for c in l.learner_agent.generate_learning_output.call_args_list
+        ]
+
+    def test_no_explorations_before_first_update(self, learner):
+        assert learner.explorations == []
+        assert learner._next_exploration() is None
+        learner.generate_attempt_by_present_task()
+        assert self._explorations_passed(learner) == [None]
+
+    def test_generate_action_defaults_to_no_exploration(self, learner):
+        learner.generate_action("1+1")
+        assert self._explorations_passed(learner) == [None]
+
+    def test_update_stores_explorations(self, learner, sample_attempts):
+        learner.buffer = list(sample_attempts)
+        learner.update_strategy()
+        assert learner.strategies[0].explorations == ["Try A", "Try B"]
+        assert learner.explorations == ["Try A", "Try B"]
+
+    def test_round_robin_after_update(self, learner):
+        learner.auto_learn(episodes=5, strategy_update_interval=2)
+        # Runs 1-2: no explorations yet. Update. Runs 3-4: A, B. Update
+        # (cursor reset). Run 5: A.
+        assert self._explorations_passed(learner) == [None, None, "Try A", "Try B", "Try A"]
+
+    def test_attempts_record_exploration(self, learner, sample_attempts):
+        learner.buffer = list(sample_attempts)
+        learner.update_strategy()
+        attempts = [learner.generate_attempt_by_present_task() for _ in range(3)]
+        assert [a.exploration for a in attempts] == ["Try A", "Try B", "Try A"]
+
+    def test_batch_gives_each_attempt_its_own_exploration(self, mock_model, learner_output, reward_output):
+        l = make_learner(
+            mock_model,
+            strategies=[StrategyEntry(strategy="s", explorations=["A", "B", "C"])],
+            with_strategist=False,
+        )
+        l.learner_agent.generate_learning_output.return_value = learner_output
+        l.reward_agent.generate_reward_output.return_value = reward_output
+        l.auto_learn(episodes=1, batch_size=3)
+        assert sorted(a.exploration for a in l.buffer) == ["A", "B", "C"]
+        assert sorted(self._explorations_passed(l)) == ["A", "B", "C"]
+
+    def test_strategist_sees_explored_idea(self, learner):
+        learner.auto_learn(episodes=4, strategy_update_interval=2)
+        xml = learner.strategist_agent.generate_new_strategy.call_args.kwargs["buffer_as_xml"]
+        assert "Explored: Try A" in xml
+        assert "Explored: Try B" in xml
+
+    def test_update_resets_cursor(self, learner, sample_attempts):
+        learner.buffer = list(sample_attempts)
+        learner.update_strategy()
+        assert learner._next_exploration() == "Try A"
+        learner.buffer = list(sample_attempts)
+        learner.update_strategy()
+        assert learner._exploration_cursor == 0
+        assert learner._next_exploration() == "Try A"
+
+    def test_eval_has_no_explorations(self, mock_model):
+        l = make_learner(
+            mock_model,
+            strategies=[StrategyEntry(strategy="s", explorations=["unique_idea_zzz"])],
+        ).eval()
+        assert "unique_idea_zzz" not in l.eval_system_message()
+        with patch("fasticrl.icrl_learner.Agent") as MockAgent:
+            MockAgent.return_value.run.return_value.content = "answer"
+            l.run("task")
+        assert "unique_idea_zzz" not in MockAgent.call_args.kwargs["system_message"]
+
+
 class TestUpdateStrategy:
     @pytest.fixture
     def learner(self, mock_model, sample_attempts):
@@ -516,7 +606,11 @@ class TestUpdateStrategy:
         l.strategist_agent.generate_new_strategy.return_value = strategy_output
         l.update_strategy()
         assert l.strategies == [
-            StrategyEntry(strategy=strategy_output.strategy, deltas=strategy_output.deltas),
+            StrategyEntry(
+                strategy=strategy_output.strategy,
+                deltas=strategy_output.deltas,
+                explorations=strategy_output.explorations,
+            ),
             StrategyEntry(strategy="old", deltas=[]),
         ]
 
@@ -657,20 +751,44 @@ class TestYamlPersistence:
 
     def test_yaml_layout(self, mock_model, tmp_path, sample_attempts):
         l = make_learner(
-            mock_model, strategies=[StrategyEntry(strategy="v1", deltas=["d"])]
+            mock_model,
+            strategies=[StrategyEntry(strategy="v1", deltas=["d"], explorations=["e"])],
         )
         l.buffer = list(sample_attempts)
         path = tmp_path / "state.yaml"
         l.to_yaml(str(path))
         text = path.read_text()
-        # Field order as written: description first, strategy before deltas.
+        # Field order as written: description first, then strategy, deltas,
+        # explorations.
         assert text.index("task_description") < text.index("strategies")
-        assert text.index("strategy: v1") < text.index("deltas")
+        assert text.index("strategy: v1") < text.index("deltas") < text.index("explorations")
         data = yaml.safe_load(text)
         assert data == {
             "task_description": "Solve arithmetic",
-            "strategies": [{"strategy": "v1", "deltas": ["d"]}],
+            "strategies": [{"strategy": "v1", "deltas": ["d"], "explorations": ["e"]}],
         }
+
+    def test_roundtrip_explorations(self, mock_model, tmp_path):
+        entries = [
+            StrategyEntry(strategy="v2", deltas=["Added: a"], explorations=["Try A", "Try B"]),
+            StrategyEntry(strategy="v1", explorations=["Try X"]),
+        ]
+        l = make_learner(mock_model, strategies=entries)
+        path = str(tmp_path / "state.yaml")
+        l.to_yaml(path)
+        loaded = self._load(mock_model, path)
+        assert loaded.strategies == entries
+        assert loaded.explorations == ["Try A", "Try B"]
+
+    def test_loads_v2_yaml_without_explorations(self, mock_model, tmp_path):
+        path = tmp_path / "v2.yaml"
+        path.write_text(yaml.dump({
+            "task_description": "desc",
+            "strategies": [{"strategy": "s", "deltas": ["d"]}],
+        }))
+        loaded = self._load(mock_model, str(path))
+        assert loaded.strategies == [StrategyEntry(strategy="s", deltas=["d"])]
+        assert loaded.explorations == []
 
     def test_loads_v1_yaml(self, mock_model, tmp_path):
         path = tmp_path / "old.yaml"

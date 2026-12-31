@@ -97,3 +97,27 @@ class TestGenerateLearningOutput:
                 strategy="",
             )
         mock_run.assert_called_once()
+
+    def test_no_exploration_block_by_default(self, learner_agent):
+        out = _make_learner_output()
+        with patch("agno.agent.Agent.run", return_value=self._mock_run(out)) as mock_run:
+            learner_agent.generate_learning_output(
+                task="task", task_description="desc", strategy="s"
+            )
+        assert "<exploration>" not in mock_run.call_args[0][0]
+
+    def test_exploration_block_appended(self, learner_agent):
+        out = _make_learner_output()
+        with patch("agno.agent.Agent.run", return_value=self._mock_run(out)) as mock_run:
+            learner_agent.generate_learning_output(
+                task="task",
+                task_description="desc",
+                strategy="s",
+                exploration="unique_idea_hjk",
+            )
+        prompt = mock_run.call_args[0][0]
+        assert "<exploration>" in prompt
+        assert prompt.index("</strategy>") < prompt.index("unique_idea_hjk")
+
+    def test_system_prompt_describes_exploration(self):
+        assert "<exploration>" in ICRL_LEARNING_SYSTEM_PROMPT

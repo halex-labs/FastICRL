@@ -89,3 +89,16 @@ class TestGenerateNewStrategy:
                 buffer_as_xml="",
             )
         assert result.strategy == ""
+
+
+class TestStrategistExplorations:
+    def test_returns_explorations(self, strategist_agent, strategy_output):
+        with patch("agno.agent.Agent.run", return_value=MagicMock(content=strategy_output)):
+            result = strategist_agent.generate_new_strategy(
+                task_description="d", existing_strategy="", buffer_as_xml=""
+            )
+        assert result.explorations == ["Try A", "Try B"]
+
+    def test_system_prompt_mentions_explorations(self):
+        assert "`explorations`" in ICRL_STRATEGY_SYSTEM_PROMPT
+        assert "Explored:" in ICRL_STRATEGY_SYSTEM_PROMPT
