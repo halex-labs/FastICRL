@@ -3,7 +3,8 @@ from pydantic import ValidationError
 
 from fasticrl.learner.models.learn_output import LearnerOutput
 from fasticrl.models.agent_save_state import AgentSaveState
-from fasticrl.models.attempt import Attempt
+from fasticrl.models.attempt import Attempt, attempts_as_xml
+from fasticrl.models.strategy_entry import StrategyEntry
 from fasticrl.reward.models.reward_output import RewardOutput
 from fasticrl.strategist.models.strategy_output import StrategyOutput
 
@@ -52,100 +53,110 @@ class TestRewardOutput:
 
 
 class TestLearnerOutput:
-    def _make(self, **kwargs):
-        defaults = dict(decision="EXPLOIT", reflection="stable rewards", learning_output="answer")
-        return LearnerOutput(**{**defaults, **kwargs})
-
     def test_valid_creation(self):
-        out = self._make(learning_output="some response")
+        out = LearnerOutput(learning_output="some response")
         assert out.learning_output == "some response"
 
-    def test_exploit_decision(self):
-        out = self._make(decision="EXPLOIT")
-        assert out.decision == "EXPLOIT"
-
-    def test_explore_decision(self):
-        out = self._make(decision="EXPLORE")
-        assert out.decision == "EXPLORE"
-
-    def test_invalid_decision_raises(self):
-        with pytest.raises(ValidationError):
-            self._make(decision="INVALID")
-
-    def test_reflection_stored(self):
-        out = self._make(reflection="unique reflection text")
-        assert out.reflection == "unique reflection text"
+    def test_only_learning_output_field(self):
+        assert set(LearnerOutput.model_fields) == {"learning_output"}
 
     def test_empty_learning_output(self):
-        out = self._make(learning_output="")
+        out = LearnerOutput(learning_output="")
         assert out.learning_output == ""
 
     def test_multiline_output(self):
         text = "line one\nline two\nline three"
-        out = self._make(learning_output=text)
+        out = LearnerOutput(learning_output=text)
         assert out.learning_output == text
 
 
 class TestStrategyOutput:
     def test_valid_creation(self):
-        out = StrategyOutput(strategy="be concise")
+        out = StrategyOutput(strategy="be concise", deltas=["Added: concise"])
         assert out.strategy == "be concise"
+        assert out.deltas == ["Added: concise"]
 
-    def test_empty_strategy(self):
+    def test_deltas_default_empty(self):
         out = StrategyOutput(strategy="")
-        assert out.strategy == ""
+        assert out.deltas == []
+
+    def test_deltas_listed_before_strategy(self):
+        assert list(StrategyOutput.model_fields) == ["deltas", "strategy"]
+
+
+class TestStrategyEntry:
+    def test_defaults(self):
+        entry = StrategyEntry(strategy="s")
+        assert entry.deltas == []
+
+    def test_roundtrip(self):
+        entry = StrategyEntry(strategy="s", deltas=["a", "b"])
+        assert StrategyEntry.model_validate(entry.model_dump()) == entry
+
+
+class TestAttemptsAsXml:
+    def test_empty_returns_empty_string(self):
+        assert attempts_as_xml([]) == ""
+
+    def test_renders_attempts_in_xml(self, sample_attempts):
+        xml = attempts_as_xml(sample_attempts)
+        assert xml.count("<attempt>") == 2
+        assert "Task: solve 1+1" in xml
+        assert "Output: 2" in xml
+        assert "Reward: 9" in xml
 
 
 class TestAgentSaveState:
     def test_defaults(self):
         state = AgentSaveState(task_description="desc")
+        assert state.strategies == []
         assert state.strategy == ""
-        assert state.buffer == []
 
-    def test_with_strategy(self):
-        state = AgentSaveState(task_description="desc", strategy="do well")
-        assert state.strategy == "do well"
+    def test_strategy_is_newest_entry(self):
+        state = AgentSaveState(
+            task_description="desc",
+            strategies=[StrategyEntry(strategy="new"), StrategyEntry(strategy="old")],
+        )
+        assert state.strategy == "new"
 
-    def test_with_buffer(self, sample_attempts):
-        state = AgentSaveState(task_description="desc", buffer=sample_attempts)
-        assert len(state.buffer) == 2
-        assert all(isinstance(a, Attempt) for a in state.buffer)
-
-    def test_coerces_dicts_in_buffer(self):
+    def test_coerces_dicts(self):
         state = AgentSaveState.model_validate(
             {
                 "task_description": "desc",
+                "strategies": [{"strategy": "s", "deltas": ["d"]}],
+            }
+        )
+        assert state.strategies == [StrategyEntry(strategy="s", deltas=["d"])]
+
+    def test_dump_has_only_description_and_strategies(self):
+        state = AgentSaveState(task_description="desc")
+        assert set(state.model_dump()) == {"task_description", "strategies"}
+
+    def test_serialization_roundtrip(self):
+        original = AgentSaveState(
+            task_description="arithmetic",
+            strategies=[StrategyEntry(strategy="be brief", deltas=["Added: brevity"])],
+        )
+        restored = AgentSaveState.model_validate(original.model_dump(mode="json"))
+        assert restored == original
+
+
+class TestAgentSaveStateV1Migration:
+    def test_strategy_becomes_single_entry(self):
+        state = AgentSaveState.model_validate(
+            {
+                "task_description": "desc",
+                "strategy": "old",
                 "buffer": [{"task": "t", "output": "o", "reward": 5}],
             }
         )
-        assert isinstance(state.buffer[0], Attempt)
-        assert state.buffer[0].task == "t"
+        assert state.strategies == [StrategyEntry(strategy="old", deltas=[])]
 
-    def test_serialization_roundtrip(self, sample_attempts):
-        original = AgentSaveState(
-            task_description="arithmetic",
-            strategy="be brief",
-            buffer=sample_attempts,
+    def test_empty_strategy_gives_no_entries(self):
+        state = AgentSaveState.model_validate(
+            {"task_description": "desc", "strategy": "", "buffer": []}
         )
-        data = original.model_dump(mode="json")
-        restored = AgentSaveState.model_validate(data)
-        assert restored.task_description == original.task_description
-        assert restored.strategy == original.strategy
-        assert len(restored.buffer) == len(original.buffer)
-
-
-class TestAgentSaveStateAttemptsAsXml:
-    def test_empty_buffer_returns_empty_string(self):
-        state = AgentSaveState(task_description="desc")
-        assert state.attempts_as_xml() == ""
-
-    def test_renders_attempts_in_xml(self, sample_attempts):
-        state = AgentSaveState(task_description="desc", buffer=sample_attempts)
-        xml = state.attempts_as_xml()
-        assert xml.count("<attempt>") == 2
-        assert "Task: solve 1+1" in xml
-        assert "Output: 2" in xml
-        assert "Reward: 9" in xml
+        assert state.strategies == []
 
 
 class TestAgentSaveStateEvalSystemMessage:
@@ -165,26 +176,24 @@ class TestAgentSaveStateEvalSystemMessage:
         assert "In-Context Reinforcement Learning" in message
         assert "frozen" in message
 
-    def test_contains_strategy_section(self):
-        state = AgentSaveState(task_description="desc", strategy="unique_strategy_uvw")
+    def test_contains_only_newest_strategy(self):
+        state = AgentSaveState(
+            task_description="desc",
+            strategies=[
+                StrategyEntry(strategy="unique_strategy_uvw", deltas=["delta_text"]),
+                StrategyEntry(strategy="older_strategy"),
+            ],
+        )
         message = state.eval_system_message()
         assert "# Learned Strategy" in message
         assert "unique_strategy_uvw" in message
+        assert "older_strategy" not in message
+        assert "delta_text" not in message
 
-    def test_contains_all_buffer_attempts(self, sample_attempts):
-        state = AgentSaveState(task_description="desc", buffer=sample_attempts)
-        message = state.eval_system_message()
-        assert "# Past Attempts (Experience Buffer)" in message
-        assert message.count("<attempt>") == len(sample_attempts)
-        for attempt in sample_attempts:
-            assert f"Task: {attempt.task}" in message
-            assert f"Output: {attempt.output}" in message
-            assert f"Reward: {attempt.reward}" in message
-
-    def test_does_not_contain_training_loop_language(self, sample_attempts):
+    def test_no_attempts_section(self):
         state = AgentSaveState(
-            task_description="desc",
-            strategy="be brief",
-            buffer=sample_attempts,
+            task_description="desc", strategies=[StrategyEntry(strategy="s")]
         )
-        assert "EXPLORE" not in state.eval_system_message()
+        message = state.eval_system_message()
+        assert "Past Attempts" not in message
+        assert "EXPLORE" not in message

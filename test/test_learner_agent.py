@@ -30,7 +30,7 @@ class TestLearnerAgentInit:
 
 
 def _make_learner_output(**kwargs):
-    defaults = dict(decision="EXPLOIT", reflection="stable", learning_output="x")
+    defaults = dict(learning_output="x")
     return LearnerOutput(**{**defaults, **kwargs})
 
 
@@ -42,7 +42,6 @@ class TestGenerateLearningOutput:
         expected = _make_learner_output(learning_output="42")
         with patch("agno.agent.Agent.run", return_value=self._mock_run(expected)):
             result = learner_agent.generate_learning_output(
-                buffer_as_xml="<attempts/>",
                 task="1+1",
                 task_description="arithmetic",
                 strategy="",
@@ -53,7 +52,6 @@ class TestGenerateLearningOutput:
         out = _make_learner_output()
         with patch("agno.agent.Agent.run", return_value=self._mock_run(out)) as mock_run:
             learner_agent.generate_learning_output(
-                buffer_as_xml="<attempts/>",
                 task="unique_task_xyz",
                 task_description="desc",
                 strategy="",
@@ -64,7 +62,6 @@ class TestGenerateLearningOutput:
         out = _make_learner_output()
         with patch("agno.agent.Agent.run", return_value=self._mock_run(out)) as mock_run:
             learner_agent.generate_learning_output(
-                buffer_as_xml="<attempts/>",
                 task="task",
                 task_description="unique_description_abc",
                 strategy="",
@@ -75,29 +72,26 @@ class TestGenerateLearningOutput:
         out = _make_learner_output()
         with patch("agno.agent.Agent.run", return_value=self._mock_run(out)) as mock_run:
             learner_agent.generate_learning_output(
-                buffer_as_xml="<attempts/>",
                 task="task",
                 task_description="desc",
                 strategy="unique_strategy_qrs",
             )
         assert "unique_strategy_qrs" in mock_run.call_args[0][0]
 
-    def test_prompt_contains_buffer(self, learner_agent):
+    def test_prompt_has_no_attempts(self, learner_agent):
         out = _make_learner_output()
         with patch("agno.agent.Agent.run", return_value=self._mock_run(out)) as mock_run:
             learner_agent.generate_learning_output(
-                buffer_as_xml="<unique_buffer_tag/>",
                 task="task",
                 task_description="desc",
                 strategy="",
             )
-        assert "<unique_buffer_tag/>" in mock_run.call_args[0][0]
+        assert "<attempts>" not in mock_run.call_args[0][0]
 
     def test_calls_super_run_once(self, learner_agent):
         out = _make_learner_output()
         with patch("agno.agent.Agent.run", return_value=self._mock_run(out)) as mock_run:
             learner_agent.generate_learning_output(
-                buffer_as_xml="",
                 task="task",
                 task_description="desc",
                 strategy="",

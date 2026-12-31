@@ -20,10 +20,9 @@ class LearnerAgent(Agent):
         self.structured_output_retries = structured_output_retries
 
     def generate_learning_output(
-        self, buffer_as_xml: str, task: str, task_description: str, strategy: str
+        self, task: str, task_description: str, strategy: str
     ) -> LearnerOutput:
         prompt = ICRL_LEARNING_INPUT_PROMPT.format(
-            attempts=buffer_as_xml,
             task=task,
             task_description=task_description,
             strategy=strategy,

@@ -6,10 +6,13 @@ from unittest.mock import patch
 from fasticrl.icrl_learner import ICRLLearner
 from fasticrl.models.attempt import Attempt
 import logging
+import yaml
 
 from agno.exceptions import ModelProviderError
 
 from fasticrl.learner.models.learn_output import LearnerOutput
+from fasticrl.models.strategy_entry import StrategyEntry
+from fasticrl.strategist.models.strategy_output import StrategyOutput
 from fasticrl.structured_output import StructuredOutputError, TrainingAbortedError
 
 
@@ -17,21 +20,38 @@ from fasticrl.structured_output import StructuredOutputError, TrainingAbortedErr
 # Helpers
 # ---------------------------------------------------------------------------
 
-def make_learner(mock_model, tasks=None, buffer=None, strategy="", task_description="Solve arithmetic"):
-    """Construct an ICRLLearner with all three sub-agents mocked out."""
+def make_learner(
+    mock_model,
+    tasks=None,
+    strategy="",
+    strategies=None,
+    task_description="Solve arithmetic",
+    with_strategist=True,
+):
+    """Construct an ICRLLearner with all three sub-agents mocked out.
+
+    The mocked strategist answers with a fixed StrategyOutput. Without a
+    strategist, auto_learn keeps every attempt in the buffer, which lets
+    tests inspect them."""
     tasks = tasks if tasks is not None else ["1+1", "2+2", "3+3"]
     with patch("fasticrl.icrl_learner.LearnerAgent"), \
          patch("fasticrl.icrl_learner.RewardAgent"), \
          patch("fasticrl.icrl_learner.StrategistAgent"):
-        return ICRLLearner(
+        if strategy:
+            strategies = [StrategyEntry(strategy=strategy)]
+        learner = ICRLLearner(
             learner_model=mock_model,
             reward_model=mock_model,
-            strategy_model=mock_model,
+            strategy_model=mock_model if with_strategist else None,
             task_description=task_description,
             tasks=tasks,
-            buffer=buffer or [],
-            strategy=strategy,
+            strategies=strategies,
         )
+    if with_strategist:
+        learner.strategist_agent.generate_new_strategy.return_value = StrategyOutput(
+            strategy="new strategy", deltas=["Added: be brief"]
+        )
+    return learner
 
 
 # ---------------------------------------------------------------------------
@@ -44,8 +64,8 @@ def learner(mock_model):
 
 
 @pytest.fixture
-def learner_with_buffer(mock_model, sample_attempts):
-    return make_learner(mock_model, buffer=sample_attempts)
+def learner_without_strategist(mock_model):
+    return make_learner(mock_model, with_strategist=False)
 
 
 # ---------------------------------------------------------------------------
@@ -77,19 +97,36 @@ class TestICRLLearnerInit:
                     tasks=[],
                 )
 
-    def test_episode_starts_at_zero_without_buffer(self, learner):
+    def test_episode_starts_at_zero(self, learner):
         assert learner.episode == 0
 
-    def test_episode_starts_at_buffer_length(self, mock_model, sample_attempts):
-        l = make_learner(mock_model, buffer=sample_attempts)
-        assert l.episode == len(sample_attempts)
+    def test_buffer_starts_empty(self, learner):
+        assert learner.buffer == []
 
     def test_default_strategy_is_empty(self, learner):
         assert learner.strategy == ""
+        assert learner.strategies == []
 
-    def test_custom_strategy_stored(self, mock_model):
-        l = make_learner(mock_model, strategy="be precise")
-        assert l.strategy == "be precise"
+    def test_strategies_stored_newest_first(self, mock_model):
+        entries = [
+            StrategyEntry(strategy="v2", deltas=["Added: x"]),
+            StrategyEntry(strategy="v1"),
+        ]
+        l = make_learner(mock_model, strategies=entries)
+        assert l.strategy == "v2"
+        assert l.strategies == entries
+
+    def test_strategies_accept_dicts(self, mock_model):
+        l = make_learner(mock_model, strategies=[{"strategy": "v1", "deltas": ["d"]}])
+        assert l.strategies == [StrategyEntry(strategy="v1", deltas=["d"])]
+
+    def test_no_strategy_parameter(self, mock_model):
+        with pytest.raises(TypeError):
+            ICRLLearner(learner_model=mock_model, task_description="d", strategy="x")
+
+    def test_strategy_is_read_only(self, learner):
+        with pytest.raises(AttributeError):
+            learner.strategy = "x"
 
     def test_tasks_none_defaults_to_empty_list(self, mock_model):
         with patch("fasticrl.icrl_learner.LearnerAgent"), \
@@ -124,36 +161,6 @@ class TestPresentLearningTask:
         l.episode = 3
         assert l._present_learning_task == "a"
 
-    def test_wraps_around_with_buffer_offset(self, mock_model, sample_attempts):
-        tasks = ["x", "y"]
-        # buffer has 2 attempts → episode starts at 2 → tasks[2 % 2] = tasks[0] = "x"
-        l = make_learner(mock_model, tasks=tasks, buffer=sample_attempts)
-        assert l._present_learning_task == "x"
-
-
-# ---------------------------------------------------------------------------
-# __attempts_as_xml  (via name-mangled accessor)
-# ---------------------------------------------------------------------------
-
-class TestAttemptsAsXml:
-    def test_empty_buffer_returns_empty_string(self, learner):
-        assert learner._ICRLLearner__attempts_as_xml() == ""
-
-    def test_single_attempt_xml(self, learner, sample_attempt):
-        learner.buffer = [sample_attempt]
-        xml = learner._ICRLLearner__attempts_as_xml()
-        assert "<attempt>" in xml
-        assert "Task: solve 1+1" in xml
-        assert "Output: 2" in xml
-        assert "Reward: 9" in xml
-
-    def test_multiple_attempts_all_present(self, learner, sample_attempts):
-        learner.buffer = sample_attempts
-        xml = learner._ICRLLearner__attempts_as_xml()
-        assert xml.count("<attempt>") == 2
-        assert "1+1" in xml
-        assert "2+2" in xml
-
 
 # ---------------------------------------------------------------------------
 # generate_action / generate_reward / _generate_attempt_for_task
@@ -184,6 +191,13 @@ class TestGenerateAction:
         l.generate_action("task")
         call_kwargs = l.learner_agent.generate_learning_output.call_args
         assert call_kwargs.kwargs["strategy"] == "unique_strategy_456"
+
+    def test_does_not_pass_attempts(self, learner, learner_output, sample_attempts):
+        learner.buffer = list(sample_attempts)
+        learner.learner_agent.generate_learning_output.return_value = learner_output
+        learner.generate_action("task")
+        call_kwargs = learner.learner_agent.generate_learning_output.call_args
+        assert set(call_kwargs.kwargs) == {"task", "task_description", "strategy"}
 
 
 class TestGenerateReward:
@@ -217,6 +231,10 @@ class TestGenerateAttemptForTask:
 # ---------------------------------------------------------------------------
 
 class TestAutoLearn:
+    @pytest.fixture
+    def learner(self, learner_without_strategist):
+        return learner_without_strategist
+
     def test_raises_when_no_tasks(self, mock_model):
         l = make_learner(mock_model, tasks=["placeholder"])
         l.tasks = []
@@ -237,7 +255,7 @@ class TestAutoLearn:
 
     def test_defaults_episodes_to_task_count(self, mock_model):
         tasks = ["a", "b", "c"]
-        l = make_learner(mock_model, tasks=tasks)
+        l = make_learner(mock_model, tasks=tasks, with_strategist=False)
         dummy = Attempt(task="t", output="o", reward=5)
         with patch.object(l, "_generate_attempt_for_task", return_value=dummy):
             l.auto_learn()
@@ -251,19 +269,75 @@ class TestAutoLearn:
             learner.auto_learn(episodes=4, batch_size=2)
         assert len(learner.buffer) == 4 * 2
 
-    def test_strategy_update_interval_triggers_update(self, learner):
-        dummy = Attempt(task="t", output="o", reward=5)
-        with patch.object(learner, "_generate_attempt_for_task", return_value=dummy), \
-             patch.object(learner, "update_strategy") as mock_update:
-            learner.auto_learn(episodes=2, batch_size=1, strategy_update_interval=2)
-        mock_update.assert_called_once()
+    def test_learner_never_sees_attempts(self, mock_model, learner_output, reward_output):
+        l = make_learner(mock_model)
+        l.learner_agent.generate_learning_output.return_value = learner_output
+        l.reward_agent.generate_reward_output.return_value = reward_output
+        l.auto_learn(episodes=3, strategy_update_interval=1)
+        for call in l.learner_agent.generate_learning_output.call_args_list:
+            assert set(call.kwargs) == {"task", "task_description", "strategy"}
 
-    def test_strategy_update_interval_not_triggered_early(self, learner):
-        dummy = Attempt(task="t", output="o", reward=5)
-        with patch.object(learner, "_generate_attempt_for_task", return_value=dummy), \
-             patch.object(learner, "update_strategy") as mock_update:
-            learner.auto_learn(episodes=1, batch_size=1, strategy_update_interval=5)
-        mock_update.assert_not_called()
+
+class TestAutoLearnStrategyUpdates:
+    @staticmethod
+    def _attempts(*tasks):
+        return [Attempt(task=t, output="o", reward=5) for t in tasks]
+
+    def test_strategy_update_interval_triggers_update(self, learner):
+        side = self._attempts("a", "b")
+        with patch.object(learner, "_generate_attempt_for_task", side_effect=side):
+            learner.auto_learn(episodes=2, batch_size=1, strategy_update_interval=2)
+        learner.strategist_agent.generate_new_strategy.assert_called_once()
+        assert len(learner.strategies) == 1
+
+    def test_update_every_interval(self, learner):
+        side = self._attempts("a", "b", "c", "d")
+        with patch.object(learner, "_generate_attempt_for_task", side_effect=side):
+            learner.auto_learn(episodes=4, strategy_update_interval=2)
+        assert learner.strategist_agent.generate_new_strategy.call_count == 2
+        assert len(learner.strategies) == 2
+
+    def test_strategist_gets_only_attempts_since_last_update(self, learner):
+        side = self._attempts("a", "b", "c", "d")
+        with patch.object(learner, "_generate_attempt_for_task", side_effect=side):
+            learner.auto_learn(episodes=4, strategy_update_interval=2)
+        calls = learner.strategist_agent.generate_new_strategy.call_args_list
+        first, second = (c.kwargs["buffer_as_xml"] for c in calls)
+        assert "Task: a" in first and "Task: b" in first and "Task: c" not in first
+        assert "Task: c" in second and "Task: d" in second and "Task: a" not in second
+
+    def test_buffer_cleared_after_update(self, learner):
+        with patch.object(learner, "_generate_attempt_for_task", side_effect=self._attempts("a", "b")):
+            learner.auto_learn(episodes=2, strategy_update_interval=2)
+        assert learner.buffer == []
+
+    def test_leftover_attempts_get_final_update(self, learner):
+        side = self._attempts("a", "b", "c")
+        with patch.object(learner, "_generate_attempt_for_task", side_effect=side):
+            learner.auto_learn(episodes=3, strategy_update_interval=2)
+        calls = learner.strategist_agent.generate_new_strategy.call_args_list
+        assert len(calls) == 2
+        assert "Task: c" in calls[1].kwargs["buffer_as_xml"]
+        assert learner.buffer == []
+
+    def test_single_final_update_without_interval(self, learner):
+        side = self._attempts("a", "b", "c")
+        with patch.object(learner, "_generate_attempt_for_task", side_effect=side):
+            learner.auto_learn(episodes=3)
+        learner.strategist_agent.generate_new_strategy.assert_called_once()
+
+    def test_no_extra_update_when_interval_divides_episodes(self, learner):
+        side = self._attempts("a", "b", "c", "d")
+        with patch.object(learner, "_generate_attempt_for_task", side_effect=side):
+            learner.auto_learn(episodes=4, strategy_update_interval=2)
+        assert learner.strategist_agent.generate_new_strategy.call_count == 2
+
+    def test_without_strategist_attempts_stay_in_buffer(self, learner_without_strategist):
+        l = learner_without_strategist
+        with patch.object(l, "_generate_attempt_for_task", side_effect=self._attempts("a", "b")):
+            l.auto_learn(episodes=2)
+        assert len(l.buffer) == 2
+        assert l.strategies == []
 
 
 class TestAutoLearnRobustness:
@@ -277,6 +351,10 @@ class TestAutoLearnRobustness:
     @staticmethod
     def _ok(task="t"):
         return Attempt(task=task, output="o", reward=5)
+
+    @pytest.fixture
+    def learner(self, learner_without_strategist):
+        return learner_without_strategist
 
     def test_single_failure_is_skipped(self, learner):
         side = [self._ok("a"), self._failure(), self._ok("c")]
@@ -345,7 +423,7 @@ class TestAutoLearnRobustness:
                 learner.auto_learn(episodes=2)
 
     def test_batch_mode_keeps_successful_attempts(self, learner):
-        def gen(task, buffer_as_xml=None):
+        def gen(task):
             if task == "2+2":
                 raise self._failure()
             return self._ok(task)
@@ -357,7 +435,7 @@ class TestAutoLearnRobustness:
         assert learner.episode == 3
 
     def test_batch_mode_aborts_on_consecutive_failures(self, learner):
-        def always_fail(task, buffer_as_xml=None):
+        def always_fail(task):
             raise self._failure()
 
         with patch.object(learner, "_generate_attempt_for_task", side_effect=always_fail):
@@ -371,12 +449,28 @@ class TestAutoLearnRobustness:
         with patch.object(l, "_generate_attempt_for_task", return_value=self._ok()):
             l.auto_learn(episodes=2, strategy_update_interval=1)
         assert l.strategy == "old strategy"
+        assert len(l.strategies) == 1
+        # Kept for the next update.
         assert len(l.buffer) == 2
 
-    def test_direct_update_strategy_still_raises(self, learner):
-        learner.strategist_agent.generate_new_strategy.side_effect = self._failure()
+    def test_failed_update_attempts_reach_next_update(self, mock_model):
+        l = make_learner(mock_model)
+        ok = StrategyOutput(strategy="s", deltas=[])
+        l.strategist_agent.generate_new_strategy.side_effect = [self._failure(), ok]
+        side = [self._ok("a"), self._ok("b")]
+        with patch.object(l, "_generate_attempt_for_task", side_effect=side):
+            l.auto_learn(episodes=2, strategy_update_interval=1)
+        second = l.strategist_agent.generate_new_strategy.call_args_list[1]
+        assert "Task: a" in second.kwargs["buffer_as_xml"]
+        assert "Task: b" in second.kwargs["buffer_as_xml"]
+        assert l.buffer == []
+
+    def test_direct_update_strategy_still_raises(self, mock_model):
+        l = make_learner(mock_model)
+        l.buffer = [self._ok()]
+        l.strategist_agent.generate_new_strategy.side_effect = self._failure()
         with pytest.raises(StructuredOutputError):
-            learner.update_strategy()
+            l.update_strategy()
 
     def test_valid_run_unchanged(self, learner):
         with patch.object(learner, "_generate_attempt_for_task", return_value=self._ok()):
@@ -405,10 +499,44 @@ class TestAutoLearnRobustness:
 # ---------------------------------------------------------------------------
 
 class TestUpdateStrategy:
+    @pytest.fixture
+    def learner(self, mock_model, sample_attempts):
+        l = make_learner(mock_model)
+        l.buffer = list(sample_attempts)
+        return l
+
     def test_updates_strategy_from_strategist(self, learner, strategy_output):
         learner.strategist_agent.generate_new_strategy.return_value = strategy_output
         learner.update_strategy()
         assert learner.strategy == strategy_output.strategy
+
+    def test_prepends_entry_with_deltas(self, mock_model, sample_attempts, strategy_output):
+        l = make_learner(mock_model, strategy="old")
+        l.buffer = list(sample_attempts)
+        l.strategist_agent.generate_new_strategy.return_value = strategy_output
+        l.update_strategy()
+        assert l.strategies == [
+            StrategyEntry(strategy=strategy_output.strategy, deltas=strategy_output.deltas),
+            StrategyEntry(strategy="old", deltas=[]),
+        ]
+
+    def test_clears_buffer(self, learner, strategy_output):
+        learner.strategist_agent.generate_new_strategy.return_value = strategy_output
+        learner.update_strategy()
+        assert learner.buffer == []
+
+    def test_passes_buffer_attempts(self, learner, strategy_output):
+        learner.strategist_agent.generate_new_strategy.return_value = strategy_output
+        learner.update_strategy()
+        xml = learner.strategist_agent.generate_new_strategy.call_args.kwargs["buffer_as_xml"]
+        assert xml.count("<attempt>") == 2
+        assert "Task: solve 1+1" in xml
+
+    def test_empty_buffer_is_noop(self, mock_model):
+        l = make_learner(mock_model)
+        l.update_strategy()
+        l.strategist_agent.generate_new_strategy.assert_not_called()
+        assert l.strategies == []
 
     def test_passes_task_description_to_strategist(self, learner, strategy_output):
         learner.strategist_agent.generate_new_strategy.return_value = strategy_output
@@ -416,8 +544,9 @@ class TestUpdateStrategy:
         call_kwargs = learner.strategist_agent.generate_new_strategy.call_args
         assert call_kwargs.kwargs["task_description"] == "Solve arithmetic"
 
-    def test_passes_existing_strategy(self, mock_model, strategy_output):
+    def test_passes_existing_strategy(self, mock_model, sample_attempts, strategy_output):
         l = make_learner(mock_model, strategy="old_strategy")
+        l.buffer = list(sample_attempts)
         l.strategist_agent.generate_new_strategy.return_value = strategy_output
         l.update_strategy()
         call_kwargs = l.strategist_agent.generate_new_strategy.call_args
@@ -436,16 +565,15 @@ class TestAgentSaveState:
         l = make_learner(mock_model, strategy="my strategy")
         assert l.agent_save_state.strategy == "my strategy"
 
-    def test_save_state_buffer_matches(self, learner, sample_attempts):
-        learner.buffer = sample_attempts
-        state = learner.agent_save_state
-        assert len(state.buffer) == 2
+    def test_save_state_contains_strategy_history(self, mock_model):
+        entries = [StrategyEntry(strategy="v2", deltas=["d"]), StrategyEntry(strategy="v1")]
+        l = make_learner(mock_model, strategies=entries)
+        assert l.agent_save_state.strategies == entries
 
-    def test_save_state_buffer_preserves_attempt_fields(self, learner, sample_attempt):
-        learner.buffer = [sample_attempt]
-        state = learner.agent_save_state
-        assert state.buffer[0].task == "solve 1+1"
-        assert state.buffer[0].reward == 9
+    def test_save_state_has_no_buffer(self, learner, sample_attempts):
+        learner.buffer = list(sample_attempts)
+        dumped = learner.agent_save_state.model_dump(mode="json")
+        assert set(dumped) == {"task_description", "strategies"}
 
 
 # ---------------------------------------------------------------------------
@@ -504,39 +632,58 @@ class TestYamlPersistence:
             )
         assert loaded.strategy == "my_saved_strategy"
 
-    def test_roundtrip_buffer(self, mock_model, tmp_path, sample_attempts):
-        l = make_learner(mock_model, buffer=sample_attempts)
-        path = str(tmp_path / "state")
-        l.to_yaml(path)
-
+    def _load(self, mock_model, path):
         with patch("fasticrl.icrl_learner.LearnerAgent"), \
              patch("fasticrl.icrl_learner.RewardAgent"), \
              patch("fasticrl.icrl_learner.StrategistAgent"):
-            loaded = ICRLLearner.from_yaml(
-                path + ".yaml",
+            return ICRLLearner.from_yaml(
+                path,
                 learner_model=mock_model,
                 reward_model=mock_model,
                 strategy_model=mock_model,
             )
-        assert len(loaded.buffer) == len(sample_attempts)
-        assert loaded.buffer[0].task == sample_attempts[0].task
-        assert loaded.buffer[0].reward == sample_attempts[0].reward
 
-    def test_roundtrip_episode_matches_buffer_length(self, mock_model, tmp_path, sample_attempts):
-        l = make_learner(mock_model, buffer=sample_attempts)
-        path = str(tmp_path / "state")
+    def test_roundtrip_strategy_history(self, mock_model, tmp_path):
+        entries = [
+            StrategyEntry(strategy="v2", deltas=["Added: a", "Removed: b"]),
+            StrategyEntry(strategy="v1", deltas=["Initial"]),
+        ]
+        l = make_learner(mock_model, strategies=entries)
+        path = str(tmp_path / "state.yaml")
         l.to_yaml(path)
+        loaded = self._load(mock_model, path)
+        assert loaded.strategies == entries
+        assert loaded.strategy == "v2"
 
-        with patch("fasticrl.icrl_learner.LearnerAgent"), \
-             patch("fasticrl.icrl_learner.RewardAgent"), \
-             patch("fasticrl.icrl_learner.StrategistAgent"):
-            loaded = ICRLLearner.from_yaml(
-                path + ".yaml",
-                learner_model=mock_model,
-                reward_model=mock_model,
-                strategy_model=mock_model,
-            )
-        assert loaded.episode == len(sample_attempts)
+    def test_yaml_layout(self, mock_model, tmp_path, sample_attempts):
+        l = make_learner(
+            mock_model, strategies=[StrategyEntry(strategy="v1", deltas=["d"])]
+        )
+        l.buffer = list(sample_attempts)
+        path = tmp_path / "state.yaml"
+        l.to_yaml(str(path))
+        text = path.read_text()
+        # Field order as written: description first, strategy before deltas.
+        assert text.index("task_description") < text.index("strategies")
+        assert text.index("strategy: v1") < text.index("deltas")
+        data = yaml.safe_load(text)
+        assert data == {
+            "task_description": "Solve arithmetic",
+            "strategies": [{"strategy": "v1", "deltas": ["d"]}],
+        }
+
+    def test_loads_v1_yaml(self, mock_model, tmp_path):
+        path = tmp_path / "old.yaml"
+        path.write_text(yaml.dump({
+            "task_description": "old desc",
+            "strategy": "old strategy",
+            "buffer": [{"task": "t", "output": "o", "reward": 5}],
+        }))
+        loaded = self._load(mock_model, str(path))
+        assert loaded.task_description == "old desc"
+        assert loaded.strategies == [StrategyEntry(strategy="old strategy", deltas=[])]
+        assert loaded.buffer == []
+        assert loaded.episode == 0
 
 
 # ---------------------------------------------------------------------------
@@ -597,7 +744,8 @@ class TestRun:
         assert call_kwargs.kwargs["model"] is learner.learner_model
 
     def test_no_reward_call_and_state_unchanged(self, mock_model, sample_attempts):
-        l = make_learner(mock_model, buffer=list(sample_attempts), strategy="keep me")
+        l = make_learner(mock_model, strategy="keep me")
+        l.buffer = list(sample_attempts)
         l.eval()
         with patch("fasticrl.icrl_learner.Agent") as mock_agent_cls:
             mock_agent_cls.return_value.run.return_value.content = "x"
@@ -614,32 +762,32 @@ class TestRun:
 
 class TestEvalSystemMessage:
     def test_delegates_to_save_state(self, mock_model, sample_attempts):
-        l = make_learner(
-            mock_model,
-            buffer=sample_attempts,
-            strategy="my strategy",
-        )
+        l = make_learner(mock_model, strategy="my strategy")
         assert l.eval_system_message() == l.agent_save_state.eval_system_message()
 
     def test_contains_all_sections(self, mock_model, sample_attempts):
         l = make_learner(
             mock_model,
-            buffer=sample_attempts,
-            strategy="unique_strategy_abc",
+            strategies=[
+                StrategyEntry(strategy="unique_strategy_abc", deltas=["d"]),
+                StrategyEntry(strategy="older_strategy_xyz"),
+            ],
             task_description="unique_domain_def",
         )
+        l.buffer = list(sample_attempts)
         message = l.eval_system_message()
         assert "unique_domain_def" in message
         assert "# Learned Strategy" in message
         assert "unique_strategy_abc" in message
-        assert message.count("<attempt>") == len(sample_attempts)
+        assert "older_strategy_xyz" not in message
+        assert "<attempt>" not in message
         assert "EXPLORE" not in message
 
 
 class TestToEvalAgent:
     def test_returns_agent_with_eval_system_message(self, mock_model, sample_attempts):
         from agno.agent import Agent
-        l = make_learner(mock_model, buffer=sample_attempts, strategy="s")
+        l = make_learner(mock_model, strategy="s")
         agent = l.to_eval_agent()
         assert isinstance(agent, Agent)
         assert agent.system_message == l.eval_system_message()

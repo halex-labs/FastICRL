@@ -34,7 +34,7 @@ class TestGenerateNewStrategy:
         return MagicMock(content=content)
 
     def test_returns_strategy_output_content(self, strategist_agent):
-        expected = StrategyOutput(strategy="focus on precision")
+        expected = StrategyOutput(strategy="focus on precision", deltas=["Added: precision"])
         with patch("agno.agent.Agent.run", return_value=self._mock_run(expected)):
             result = strategist_agent.generate_new_strategy(
                 task_description="arithmetic",
@@ -42,6 +42,7 @@ class TestGenerateNewStrategy:
                 buffer_as_xml="<attempts/>",
             )
         assert result is expected
+        assert result.deltas == ["Added: precision"]
 
     def test_prompt_contains_task_description(self, strategist_agent):
         with patch("agno.agent.Agent.run", return_value=self._mock_run(StrategyOutput(strategy="s"))) as mock_run:
