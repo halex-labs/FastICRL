@@ -23,6 +23,9 @@ from fasticrl.structured_output import StructuredOutputError, TrainingAbortedErr
 
 logger = logging.getLogger("fasticrl")
 
+# File extension of saved learner states (see to_yaml).
+SAVE_FILE_EXTENSION = ".ale.yaml"
+
 # Errors that cost one training attempt (or one strategy update) but not the
 # whole training: unparseable replies and provider failures such as timeouts.
 _RECOVERABLE_ERRORS = (StructuredOutputError, ModelProviderError)
@@ -355,8 +358,8 @@ class ICRLLearner:
         )
 
     def to_yaml(self, path: str):
-        if not path.endswith(".ale.yaml"):
-            path = path.removesuffix(".yaml") + ".ale.yaml"
+        if not path.endswith(SAVE_FILE_EXTENSION):
+            path = path.removesuffix(".yaml") + SAVE_FILE_EXTENSION
 
         with open(path, "w") as outfile:
             yaml.dump(

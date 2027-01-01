@@ -3,7 +3,7 @@ import os
 import pytest
 from unittest.mock import patch
 
-from fasticrl.icrl_learner import ICRLLearner
+from fasticrl.icrl_learner import SAVE_FILE_EXTENSION, ICRLLearner
 from fasticrl.models.attempt import Attempt
 import logging
 import yaml
@@ -679,25 +679,25 @@ class TestYamlPersistence:
         l = make_learner(mock_model)
         path = str(tmp_path / "state")
         l.to_yaml(path)
-        assert os.path.exists(path + ".ale.yaml")
+        assert os.path.exists(path + SAVE_FILE_EXTENSION)
 
     def test_to_yaml_appends_extension_if_missing(self, mock_model, tmp_path):
         l = make_learner(mock_model)
         path = str(tmp_path / "state")
         l.to_yaml(path)
-        assert os.path.exists(path + ".ale.yaml")
+        assert os.path.exists(path + SAVE_FILE_EXTENSION)
 
     def test_to_yaml_does_not_double_append_extension(self, mock_model, tmp_path):
         l = make_learner(mock_model)
-        path = str(tmp_path / "state.ale.yaml")
+        path = str(tmp_path / f"state{SAVE_FILE_EXTENSION}")
         l.to_yaml(path)
         assert os.path.exists(path)
-        assert not os.path.exists(path + ".ale.yaml")
+        assert not os.path.exists(path + SAVE_FILE_EXTENSION)
 
     def test_to_yaml_replaces_plain_yaml_extension(self, mock_model, tmp_path):
         l = make_learner(mock_model)
         l.to_yaml(str(tmp_path / "state.yaml"))
-        assert os.path.exists(tmp_path / "state.ale.yaml")
+        assert os.path.exists(tmp_path / f"state{SAVE_FILE_EXTENSION}")
         assert not os.path.exists(tmp_path / "state.yaml")
 
     def test_roundtrip_task_description(self, mock_model, tmp_path):
@@ -709,7 +709,7 @@ class TestYamlPersistence:
              patch("fasticrl.icrl_learner.RewardAgent"), \
              patch("fasticrl.icrl_learner.StrategistAgent"):
             loaded = ICRLLearner.from_yaml(
-                path + ".ale.yaml",
+                path + SAVE_FILE_EXTENSION,
                 learner_model=mock_model,
                 reward_model=mock_model,
                 strategy_model=mock_model,
@@ -725,7 +725,7 @@ class TestYamlPersistence:
              patch("fasticrl.icrl_learner.RewardAgent"), \
              patch("fasticrl.icrl_learner.StrategistAgent"):
             loaded = ICRLLearner.from_yaml(
-                path + ".ale.yaml",
+                path + SAVE_FILE_EXTENSION,
                 learner_model=mock_model,
                 reward_model=mock_model,
                 strategy_model=mock_model,
@@ -749,7 +749,7 @@ class TestYamlPersistence:
             StrategyEntry(strategy="v1", deltas=["Initial"]),
         ]
         l = make_learner(mock_model, strategies=entries)
-        path = str(tmp_path / "state.ale.yaml")
+        path = str(tmp_path / f"state{SAVE_FILE_EXTENSION}")
         l.to_yaml(path)
         loaded = self._load(mock_model, path)
         assert loaded.strategies == entries
@@ -761,7 +761,7 @@ class TestYamlPersistence:
             strategies=[StrategyEntry(strategy="v1", deltas=["d"], explorations=["e"])],
         )
         l.buffer = list(sample_attempts)
-        path = tmp_path / "state.ale.yaml"
+        path = tmp_path / f"state{SAVE_FILE_EXTENSION}"
         l.to_yaml(str(path))
         text = path.read_text()
         # Field order as written: description first, then strategy, deltas,
@@ -780,7 +780,7 @@ class TestYamlPersistence:
             StrategyEntry(strategy="v1", explorations=["Try X"]),
         ]
         l = make_learner(mock_model, strategies=entries)
-        path = str(tmp_path / "state.ale.yaml")
+        path = str(tmp_path / f"state{SAVE_FILE_EXTENSION}")
         l.to_yaml(path)
         loaded = self._load(mock_model, path)
         assert loaded.strategies == entries
@@ -940,7 +940,7 @@ class TestEvalOnlyLoading:
         l.to_yaml(path)
 
         with patch("fasticrl.icrl_learner.LearnerAgent"):
-            loaded = ICRLLearner.from_yaml(path + ".ale.yaml", learner_model=mock_model)
+            loaded = ICRLLearner.from_yaml(path + SAVE_FILE_EXTENSION, learner_model=mock_model)
         assert loaded.reward_agent is None
         assert loaded.strategist_agent is None
 
@@ -950,7 +950,7 @@ class TestEvalOnlyLoading:
         l.to_yaml(path)
 
         with patch("fasticrl.icrl_learner.LearnerAgent"):
-            loaded = ICRLLearner.from_yaml(path + ".ale.yaml", learner_model=mock_model)
+            loaded = ICRLLearner.from_yaml(path + SAVE_FILE_EXTENSION, learner_model=mock_model)
         loaded.eval()
         with patch("fasticrl.icrl_learner.Agent") as mock_agent_cls:
             mock_agent_cls.return_value.run.return_value.content = "answer"
@@ -962,7 +962,7 @@ class TestEvalOnlyLoading:
         l.to_yaml(path)
 
         with patch("fasticrl.icrl_learner.LearnerAgent"):
-            loaded = ICRLLearner.from_yaml(path + ".ale.yaml", learner_model=mock_model)
+            loaded = ICRLLearner.from_yaml(path + SAVE_FILE_EXTENSION, learner_model=mock_model)
         with pytest.raises(RuntimeError, match="reward_model"):
             loaded.auto_learn(episodes=1)
 
@@ -972,6 +972,6 @@ class TestEvalOnlyLoading:
         l.to_yaml(path)
 
         with patch("fasticrl.icrl_learner.LearnerAgent"):
-            loaded = ICRLLearner.from_yaml(path + ".ale.yaml", learner_model=mock_model)
+            loaded = ICRLLearner.from_yaml(path + SAVE_FILE_EXTENSION, learner_model=mock_model)
         with pytest.raises(RuntimeError, match="strategy_model"):
             loaded.update_strategy()
