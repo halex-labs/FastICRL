@@ -150,11 +150,11 @@ Warnings are logged on the `fasticrl` logger.
 
 ```python
 # Save
-learner.to_yaml("my_agent.yaml")
+learner.to_yaml("my_agent.ale.yaml")
 
 # Resume later
 learner = ICRLLearner.from_yaml(
-    "my_agent.yaml",
+    "my_agent.ale.yaml",
     learner_model=model,
     reward_model=model,
     strategy_model=model,
@@ -196,10 +196,10 @@ Once trained, an agent can be switched to eval mode — a frozen policy that app
 ```python
 # Train and persist
 learner.auto_learn(episodes=5)
-learner.to_yaml("expert.yaml")
+learner.to_yaml("expert.ale.yaml")
 
 # Later: load for inference only — no reward/strategy models needed
-expert = ICRLLearner.from_yaml("expert.yaml", learner_model=model).eval()
+expert = ICRLLearner.from_yaml("expert.ale.yaml", learner_model=model).eval()
 answer = expert.run("Compact mechanical keyboard")
 ```
 

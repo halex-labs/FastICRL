@@ -355,8 +355,8 @@ class ICRLLearner:
         )
 
     def to_yaml(self, path: str):
-        if not path.endswith(".yaml"):
-            path += ".yaml"
+        if not path.endswith(".ale.yaml"):
+            path = path.removesuffix(".yaml") + ".ale.yaml"
 
         with open(path, "w") as outfile:
             yaml.dump(
